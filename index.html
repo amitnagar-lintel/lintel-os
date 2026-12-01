@@ -1753,6 +1753,14 @@ async function vaultCall(id){
     sb.rpc("lead_log",{p_lead_id:lid,p_kind:"call",p_meta:{mask:false}}).then(()=>{});
     location.href="tel:"+d; return;
   }
+  // LEADS-03: masked click-to-call (Exotel rings you, then the client, who sees the Lintel virtual number)
+  if(window._telephony!=="none"){
+    toast("Connecting…");
+    const {data,error}=await sb.functions.invoke("lead-inbox",{body:{op:"call",lead_id:lid}});
+    if(!error&&data&&data.ok){ toast("Calling you from the Lintel number — pick up and we connect the client. The call is logged on the lead.",7000); return; }
+    if(!error&&data&&data.code==="no_telephony"){ window._telephony="none"; }
+    else { toast((data&&data.why)||(error&&error.message)||"Could not place the call",7000); return; }
+  }
   const r=await vaultFetch(lid,"phone","Call"); if(!r) return;
   const d=String(r.value||"").replace(/[^\d+]/g,""); if(!d) return toast("No valid phone number");
   sb.rpc("lead_log",{p_lead_id:lid,p_kind:"call"}).then(()=>{});
@@ -1803,18 +1811,43 @@ async function vaultGrantModal(l){
     closeModal(); toast("Reveal granted — logged");
   };
 }
-// Founder dashboard: who looked at what in the last 7 days
+// Founder dashboard: who looked at what in the last 7 days + the 90-day leak radar (LEADS-03)
 async function renderLeadVaultCard(){
   const host=$("#dashVaultBody"); if(!host||!isAdminLevel()) return;
   if(!Object.keys(PROFILE_NAMES).length) await loadProfileNames();
   const since=new Date(Date.now()-7*86400000).toISOString();
-  const {data,error}=await sb.from("lead_access_log").select("actor,kind,lead_id,created_at").gte("created_at",since).order("created_at",{ascending:false}).limit(3000);
+  const [{data,error},{data:radar,error:rErr}]=await Promise.all([
+    sb.from("lead_access_log").select("actor,kind,lead_id,created_at").gte("created_at",since).order("created_at",{ascending:false}).limit(3000),
+    sb.from("v_lead_leak_radar").select("*").order("leads_90d",{ascending:false})
+  ]);
   if(error){ host.innerHTML=`<div class="empty">${esc(error.message)}</div>`; return; }
   const by={};
-  (data||[]).forEach(r=>{ const k=r.actor||"?"; const o=by[k]=by[k]||{reveals:0,opens:0,touches:0,denied:0,last:null,leads:new Set()}; if(/^reveal_/.test(r.kind)) o.reveals++; else if(r.kind==="open") o.opens++; else if(r.kind==="denied") o.denied++; else o.touches++; if(r.lead_id) o.leads.add(r.lead_id); if(!o.last) o.last=r.created_at; });
+  (data||[]).forEach(r=>{ const k=r.actor||"?"; const o=by[k]=by[k]||{reveals:0,opens:0,touches:0,calls:0,denied:0,last:null,leads:new Set()}; if(/^reveal_/.test(r.kind)) o.reveals++; else if(r.kind==="open") o.opens++; else if(r.kind==="denied") o.denied++; else if(r.kind==="call") o.calls++; else o.touches++; if(r.lead_id) o.leads.add(r.lead_id); if(!o.last) o.last=r.created_at; });
   const rows=Object.entries(by).sort((a,b)=>b[1].reveals-a[1].reveals);
-  if(!rows.length){ host.innerHTML=`<div class="empty" style="padding:14px">No lead opens or reveals logged in the last 7 days.</div>`; return; }
-  host.innerHTML=`<div class="ltbl-scroll"><table class="lead-table"><thead><tr><th>Person</th><th>Leads touched</th><th>Reveals</th><th>WA / calls</th><th>Opens</th><th>Denied</th><th>Last</th></tr></thead><tbody>${rows.map(([uid,o])=>`<tr><td>${esc(staffNameByProfile(uid)||"—")}</td><td>${o.leads.size}</td><td${o.reveals>=20?' style="color:#B4453A;font-weight:600"':''}>${o.reveals}</td><td>${o.touches}</td><td>${o.opens}</td><td${o.denied?' style="color:#B4453A"':''}>${o.denied}</td><td class="ltd-sub">${esc(psWhen(o.last))}</td></tr>`).join("")}</tbody></table></div>`;
+  const week=rows.length?`<div class="ltbl-scroll"><table class="lead-table"><thead><tr><th>Person · last 7 days</th><th>Leads touched</th><th>Reveals</th><th>WhatsApp</th><th>Calls</th><th>Opens</th><th>Denied</th><th>Last</th></tr></thead><tbody>${rows.map(([uid,o])=>`<tr><td>${esc(staffNameByProfile(uid)||"—")}</td><td>${o.leads.size}</td><td${o.reveals>=20?' style="color:#B4453A;font-weight:600"':''}>${o.reveals}</td><td>${o.touches}</td><td>${o.calls}</td><td>${o.opens}</td><td${o.denied?' style="color:#B4453A"':''}>${o.denied}</td><td class="ltd-sub">${esc(psWhen(o.last))}</td></tr>`).join("")}</tbody></table></div>`
+    :`<div class="empty" style="padding:10px 0">No lead opens or reveals logged in the last 7 days.</div>`;
+  // radar: each person against the team median; red = at least 3 and 1.5× the median
+  const R=(radar||[]).filter(r=>Number(r.leads_90d)>0);
+  const med=a=>{ const v=a.filter(x=>x!=null&&!isNaN(x)).sort((x,y)=>x-y); return v.length?(v.length%2?v[(v.length-1)/2]:(v[v.length/2-1]+v[v.length/2])/2):0; };
+  const pct=(n,d)=>d?Math.round(100*n/d):0;
+  const cols=[
+    ["lost_72h","Lost < 72 h",r=>pct(r.lost_72h,r.leads_90d),v=>v+"%"],
+    ["zero_touch_lost","Lost untouched",r=>Number(r.zero_touch_lost),v=>v],
+    ["chose_other_studio","Other studio",r=>Number(r.chose_other_studio),v=>v],
+    ["reveals","Reveals",r=>Number(r.reveals),v=>v],
+    ["reveals_after_hours","After hours",r=>Number(r.reveals_after_hours),v=>v],
+    ["denied","Denied",r=>Number(r.denied),v=>v],
+    ["seeds_tripped","Seeds tripped",r=>Number(r.seeds_tripped),v=>v],
+  ];
+  const meds=cols.map(c=>med(R.map(c[2])));
+  const flag=(i,v)=>{ const m=meds[i]; const abs=cols[i][0]==="lost_72h"?v>=15:v>=3; return abs&&v>=1.5*Math.max(m,cols[i][0]==="lost_72h"?10:1); };
+  const radarHtml=rErr?`<div class="empty" style="padding:10px 0">${esc(rErr.message)}</div>`:(R.length?`<div class="ltbl-scroll"><table class="lead-table"><thead><tr><th>Person · last 90 days</th><th>Leads</th>${cols.map(c=>`<th>${c[1]}</th>`).join("")}</tr></thead><tbody>${R.map(r=>`<tr data-radar="${r.staff_id}" style="cursor:pointer" title="Open this person's leads">
+      <td>${esc(r.full_name||"—")}</td><td>${r.leads_90d}</td>${cols.map((c,i)=>{ const v=c[2](r); const bad=flag(i,v); return `<td${bad?' style="color:#B4453A;font-weight:600"':''}>${c[3](v)}${bad?" ⚑":""}</td>`; }).join("")}</tr>`).join("")}
+      <tr style="color:var(--ink-soft);font-size:12px"><td>Team median</td><td></td>${meds.map((m,i)=>`<td>${cols[i][3](Math.round(m))}</td>`).join("")}</tr></tbody></table></div>
+      <div style="font-size:11.5px;color:var(--ink-soft);margin-top:6px">⚑ = at least 1.5× the team median. "Lost < 72 h" = leads marked lost within 3 days of arriving (presales owns every lead first, so compare like with like). "Other studio" needs the lost reason "Went with another firm". Seeds are planted test leads (Phase 4). Click a row to open that person's leads.</div>`
+    :`<div class="empty" style="padding:10px 0">No leads in the last 90 days.</div>`);
+  host.innerHTML=`${week}<div class="sec-label" style="margin:14px 0 6px">Leak radar <span style="font-weight:400;color:var(--ink-soft);font-size:12px">— who loses leads fast, who looks at numbers most</span></div>${radarHtml}`;
+  host.querySelectorAll("[data-radar]").forEach(tr=>tr.onclick=()=>{ leadFilters.owner=String(tr.dataset.radar); leadFilters.avail="all"; gotoTab("leads"); });
 }
 // log to a lead's activity timeline (writers only); surface failures so nothing silently drops
 function logAct(leadId,type,text){
@@ -2230,6 +2263,10 @@ async function renderDashboard(){
       <div class="sec-label">Production radar <span style="font-weight:400;color:var(--ink-soft);font-size:12px">— every active project's Scope Matrix: lines late, to order this week, no vendor</span></div>
       <div id="dashRadarBody">${skel(2,120)}</div>
     </section>`:""}
+    ${canWrite()?`<section class="pw-card" id="dashProd" style="margin-bottom:14px">
+      <div class="sec-label">Production desk <span style="font-weight:400;color:var(--ink-soft);font-size:12px">— modular orders at the factories: release, BOM review, stages, dispatch</span></div>
+      <div id="dashProdBody">${skel(2,100)}</div>
+    </section>`:""}
     ${isAdminLevel()?`<section class="pw-card" id="dashRoi" style="margin-bottom:14px">
       <div class="sec-label">Source ROI <span style="font-weight:400;color:var(--ink-soft);font-size:12px">— this financial year · won value ex-GST · spend from the weekly campaign entry</span></div>
       <div id="dashRoiBody">${skel(3,40)}</div>
@@ -2291,6 +2328,7 @@ async function renderDashboard(){
   if(isAdminLevel()) renderCollections();
   if(isAdminLevel()) renderCashflow();
   if(isAdminLevel()){ radarCache=null; renderProductionRadar(); }
+  if(canWrite()) renderProductionDesk();
   if(isAdminLevel()) renderLeadVaultCard();
   if(typeof chatRefreshInbox==="function") chatRefreshInbox();
   if(myRole==="admin") renderFounderIntel();
@@ -2596,6 +2634,182 @@ async function collectionsAllModal(){
     const blob=new Blob([lines.join("\n")],{type:"text/csv"}); const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download="collections.csv"; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);
   };
 }
+/* PROD-01: Production Desk — modular sign-off → factory → materials → stages → dispatch.
+   Everything goes through the `production` edge function (service role, own role checks), so the
+   same screen works for designers (who cannot read vendor_pos) and approvers. Site → Production
+   per project (pwProduction) + the cross-project desk card on the Dashboard (renderProductionDesk).
+   Factories work on factory.html?t=<vendors.factory_token>; they never sign in. */
+const PROD_FLOW=["requested","released","cutlist","materials","production","dispatched","delivered"];
+const PROD_FLOW_LBL={requested:"Ready",released:"Cutlist",cutlist:"BOM review",materials:"Materials",production:"Production",dispatched:"Dispatched",delivered:"Delivered"};
+const PROD_NEED_LBL={release:"Pick the factory & release",review_bom:"Review the BOM",agree_date:"Factory proposed a date",confirm_delivery:"Confirm delivery at site"};
+const PROD_EV_LBL={requested:"Sent for production",released:"Released to factory",cutlist:"Cutlist uploaded",file:"File uploaded",bom_submitted:"BOM submitted",bom_approved:"BOM approved",bom_rejected:"BOM sent back",po_released:"Materials PO released",materials_received:"Materials received · production started",stage:"Stage",date_proposed:"Dispatch date proposed",date_agreed:"Dispatch date agreed",dispatched:"Dispatched to site",delivered:"Delivered",hold:"On hold",resumed:"Resumed",cancelled:"Cancelled",note:"Message",client_wa:"WhatsApp to client"};
+let prodCfg=null, prodOpenIds=new Set(), prodFocus=null;
+const prodD=d=>{ if(!d) return "—"; const x=new Date(String(d).length<=10?d+"T00:00:00":d); return isNaN(+x)?String(d):x.toLocaleDateString("en-IN",{day:"numeric",month:"short",year:"numeric"}); };
+const prodT=d=>{ const x=new Date(d); return x.toLocaleDateString("en-IN",{day:"numeric",month:"short"})+" "+x.toLocaleTimeString("en-IN",{hour:"numeric",minute:"2-digit"}); };
+async function prodFn(action,body){
+  const {data,error}=await sb.functions.invoke("production",{body:Object.assign({action},body||{})});
+  if(error){ let msg=error.message||"Request failed"; try{ const j=await error.context.json(); if(j&&j.error) msg=j.error; }catch(_){} throw new Error(msg); }
+  if(!data||data.ok===false) throw new Error((data&&data.error)||"Request failed");
+  return data;
+}
+async function prodConfig(force){ if(prodCfg&&!force) return prodCfg; prodCfg=await prodFn("config"); return prodCfg; }
+function prodChip(o){ const c=o.status==="production"?"#3E5F8A":o.status==="dispatched"||o.status==="delivered"?"#2E7D5B":o.status==="on_hold"||o.status==="cancelled"?"#B4453A":o.status==="requested"?"#946F33":"#5b5b7a"; return `<span class="lw-pill" style="color:#fff;background:${c}">${esc(o.status_label||o.status)}${o.stage_label?" · "+esc(o.stage_label):""}</span>`; }
+function prodDispatchLine(o){ if(o.dispatch_agreed_on) return `<b style="color:#2E7D5B">${prodD(o.dispatch_agreed_on)}</b> agreed${o.dispatch_agreed_by?" · "+esc(o.dispatch_agreed_by):""}`; if(o.factory_dispatch) return `factory proposes <b style="color:#B7791F">${prodD(o.factory_dispatch)}</b>${o.expected_dispatch?" (we asked "+prodD(o.expected_dispatch)+")":""}`; if(o.expected_dispatch) return `we expect <b>${prodD(o.expected_dispatch)}</b> · factory yet to agree`; return `<span style="color:var(--ink-soft)">not set</span>`; }
+const prodGo=(pid,oid)=>{ prodFocus=oid||null; if(oid) prodOpenIds.add(Number(oid)); activeProject=Number(pid); projectTab="site"; try{projSubSel.site="production";}catch(_){} activeLead=null; render("projects"); document.querySelectorAll("nav.tabs button").forEach(x=>x.classList.toggle("active",x.dataset.view==="projects")); setTimeout(()=>renderProjectWorkspace(activeProject),60); };
+
+async function pwProduction(p,body){
+  body.innerHTML=`<div class="empty" style="padding:24px">Loading production…</div>`;
+  let cfg,desk,aps=[],vers=[];
+  try{
+    [cfg,desk]=await Promise.all([prodConfig(),prodFn("desk",{project_id:p.id})]);
+    const r=await Promise.all([ sb.from("design_approvals").select("id,title,status,decided_at,requested_at").eq("project_id",p.id).order("id",{ascending:false}), sb.from("v_scope_boq_versions").select("id,version,version_label,locked_at,total,is_default").eq("project_id",p.id).order("version",{ascending:false}) ]);
+    aps=r[0].data||[]; vers=r[1].data||[];
+  }catch(e){ body.innerHTML=`<div class="pw-card" style="font-size:13px;color:var(--clay)">Couldn't load production: ${esc(e.message||"")}</div>`; return; }
+  const orders=desk.orders||[], approved=aps.filter(a=>a.status==="approved"), w=cfg.can_write, ap=cfg.is_approver;
+  if(prodFocus&&orders.some(o=>o.id===prodFocus)) prodOpenIds.add(prodFocus); else if(orders.length===1) prodOpenIds.add(orders[0].id);
+  let html=`<div class="pw-card" style="gap:10px">
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <div><div class="sec-label">Modular production</div><div style="font-size:12.5px;color:var(--ink-soft);line-height:1.5">Client sign-off → send to production → ${ap?"you":"Amit / Akshay"} release to a factory → cutlist & BOM → material POs → factory stages → dispatch. ${approved.length?`<b>${approved.length}</b> client-approved sign-off${approved.length>1?"s":""} on this project.`:`<b>No client-approved sign-off yet</b> — ask the client from <b>Studio → Design</b> first.`}</div></div>
+      <div style="flex:1"></div>
+      ${w?`<button class="primary" id="prodNew" ${approved.length||ap?"":"disabled title='Production opens after the client approves the sign-off'"}>▶ Send to production</button>`:""}
+    </div></div>`;
+  if(!orders.length) html+=`<div class="pw-card">${emptyState("Nothing in production yet",w?"Once the client has approved the modular sign-off, press Send to production.":"")}</div>`;
+  else html+=orders.map(o=>prodOrderShell(o)).join("");
+  body.innerHTML=html;
+  const nb=$("#prodNew"); if(nb) nb.onclick=()=>prodNewModal(p,approved,aps,vers);
+  body.querySelectorAll("[data-prod-toggle]").forEach(b=>b.onclick=()=>{ const id=Number(b.dataset.prodToggle); if(prodOpenIds.has(id)) prodOpenIds.delete(id); else prodOpenIds.add(id); pwProduction(p,body); });
+  for(const o of orders) if(prodOpenIds.has(o.id)) prodLoadDetail(p,o.id,body);
+  prodFocus=null;
+}
+function prodOrderShell(o){
+  const open=prodOpenIds.has(o.id), need=o.needs_lintel?PROD_NEED_LBL[o.needs_lintel]:null;
+  return `<div class="pw-card" id="prod_${o.id}" style="gap:12px">
+    <div style="display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap;cursor:pointer" data-prod-toggle="${o.id}">
+      <div style="min-width:0;flex:1"><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="mono" style="font-weight:700">${esc(o.code)}</span><b style="font-size:15px">${esc(o.title)}</b>${prodChip(o)}${need?`<span class="lw-pill" style="background:#FFF6E2;color:#946F33;border:1px solid var(--brass)">▲ ${esc(need)}</span>`:""}</div>
+        <div style="font-size:12px;color:var(--ink-soft);margin-top:4px">${o.factory_name?`Factory <b>${esc(o.factory_name)}</b>`:"No factory yet"} · dispatch ${prodDispatchLine(o)} · ${o.days_in_step} day${o.days_in_step===1?"":"s"} in this step</div></div>
+      <span style="font-size:18px;color:var(--ink-soft)">${open?"▾":"▸"}</span>
+    </div>
+    ${open?`<div id="prodDetail_${o.id}">${skel(2,80)}</div>`:""}
+  </div>`;
+}
+async function prodLoadDetail(p,oid,body){
+  const host=$("#prodDetail_"+oid); if(!host) return;
+  try{ const r=await prodFn("order",{order_id:oid}); prodDetailHtml(p,r.order,host,body); }
+  catch(e){ host.innerHTML=`<div style="font-size:13px;color:var(--clay)">Couldn't load this order: ${esc(e.message||"")}</div>`; }
+}
+function prodDetailHtml(p,o,host,body){
+  const cfg=prodCfg||{}, ap=!!cfg.is_approver, w=!!cfg.can_write, fi=PROD_FLOW.indexOf(o.status), active=!["delivered","cancelled"].includes(o.status);
+  const openLines=(o.bom_lines||[]).filter(l=>!l.po_id);
+  const stageBar=o.status==="production"?`<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:6px">${(cfg.stages||[]).map((s,i)=>{const si=(cfg.stages||[]).indexOf(o.stage);return `<span class="lw-pill" style="${i<si?"background:#EEF6EF;color:#2E7D5B":i===si?"background:var(--navy,#0D0D27);color:var(--brass)":""}">${esc(cfg.stage_labels[s])}</span>`;}).join("")}</div>`:"";
+  let h=`<div style="display:flex;gap:4px;flex-wrap:wrap">${PROD_FLOW.map((s,i)=>`<span style="flex:1;min-width:80px;text-align:center;font-size:10.5px;font-weight:700;padding:7px 4px;border-radius:8px;border:1px solid var(--line);${i<fi?"background:#EEF6EF;color:#2E7D5B;border-color:#9CC7A6":i===fi?"background:var(--navy,#0D0D27);color:var(--brass);border-color:var(--navy,#0D0D27)":"background:var(--paper-2);color:var(--ink-soft)"}">${PROD_FLOW_LBL[s]}</span>`).join("")}</div>${stageBar}`;
+  if(o.status==="on_hold") h+=`<div style="background:#FBEDED;border:1px solid #E3B4B4;border-radius:10px;padding:10px 12px;font-size:13px;color:#A33C3C"><b>On hold</b>${o.hold_reason?" — "+esc(o.hold_reason):""}</div>`;
+  // facts
+  const fact=(k,v)=>`<div><div style="font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-soft);font-weight:700">${k}</div><div style="font-size:13px">${v}</div></div>`;
+  h+=`<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">
+    ${fact("Factory",o.factory_name?esc(o.factory_name)+(ap&&o.factory_id?` · <button class="linkbtn" style="font-size:12px" data-prod-link="${o.factory_id}">copy desk link</button>`:""):"—")}
+    ${fact("Requested",prodD(o.requested_at)+(o.requested_by?" · "+esc(staffNameByProfile(o.requested_by)||""):""))}
+    ${fact("Released to factory",prodD(o.released_at))}
+    ${fact("Dispatch",prodDispatchLine(o))}
+    ${fact("BOM",`${esc(o.bom_status==="none"?"not submitted":o.bom_status)}${o.bom_review_note?` · <span title="${esc(o.bom_review_note)}">note</span>`:""}`)}
+    ${fact("Materials received",prodD(o.materials_received_at))}
+    ${fact("Dispatched",prodD(o.dispatched_at))}
+    ${fact("Delivered",prodD(o.delivered_at))}
+    ${fact("Client WhatsApp",`${o.client_wa?"on":"off"}${w&&active?` · <button class="linkbtn" style="font-size:12px" data-prod-act="toggle_client_wa" data-on="${o.client_wa?0:1}">${o.client_wa?"switch off":"switch on"}</button>`:""}${cfg.wa===false?' <span style="color:var(--ink-soft)">(WhatsApp not configured on the function)</span>':""}`)}
+  </div>`;
+  if(o.scope_note) h+=`<div style="font-size:13px;color:var(--ink-soft)">Scope: ${esc(o.scope_note)}</div>`;
+  // actions
+  const acts=[];
+  if(ap&&(o.status==="requested"||o.status==="on_hold")&&cfg.factories) acts.push(`<div class="sec-label">Release to a factory</div><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+      <div class="field" style="min-width:220px"><label>Factory</label><select id="prodFac_${o.id}">${(cfg.factories||[]).map(f=>`<option value="${f.id}" ${f.id===o.factory_id?"selected":""}>${esc(f.name)}${f.phone?" · "+esc(f.phone):""}</option>`).join("")}${(cfg.factories||[]).length?"":`<option value="">No factories — add a vendor with Modular division under Finance → Procurement</option>`}</select></div>
+      <div class="field"><label>Expected dispatch</label><input type="date" id="prodDate_${o.id}" value="${o.expected_dispatch||""}"></div>
+      <div class="field" style="flex:1;min-width:200px"><label>Note to factory</label><input id="prodRelNote_${o.id}" placeholder="e.g. laminate codes in the sign-off deck; site ready 15 Dec"></div>
+      <button class="primary" data-prod-act="release">Release for cutlist →</button></div>`);
+  if(w&&active&&o.status!=="requested") acts.push(`<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end"><div class="field"><label>${o.expected_dispatch?"Change expected dispatch":"Set expected dispatch"}</label><input type="date" id="prodSet_${o.id}" value="${o.expected_dispatch||""}"></div><div class="field" style="flex:1;min-width:180px"><label>Note</label><input id="prodSetNote_${o.id}" placeholder="why the date moved (optional)"></div><button class="ghost" data-prod-act="set_date">Send date to factory</button></div>`);
+  if(w&&active&&o.factory_dispatch) acts.push(`<div style="background:#FFF6E2;border:1px solid var(--brass);border-radius:10px;padding:10px 12px;font-size:13px"><b>Factory proposes ${prodD(o.factory_dispatch)}</b>${o.factory_dispatch_note?" — "+esc(o.factory_dispatch_note):""}<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:8px"><button class="primary sm" data-prod-act="accept_date">Accept ${prodD(o.factory_dispatch)}</button><div class="field"><label>or counter with</label><input type="date" id="prodCounter_${o.id}"></div><button class="ghost sm" data-prod-act="counter_date">Counter-propose</button></div></div>`);
+  if(ap&&o.bom_status==="submitted") acts.push(`<div style="background:#FFF6E2;border:1px solid var(--brass);border-radius:10px;padding:10px 12px;font-size:13px"><b>BOM awaiting your review</b> — check the cutlist and the material lines below.<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:8px"><div class="field" style="flex:1;min-width:220px"><label>Note to factory</label><input id="prodBomNote_${o.id}" placeholder="required when sending back"></div><button class="primary sm" data-prod-act="bom_ok">Approve BOM</button><button class="ghost sm" data-prod-act="bom_back">Send back</button></div></div>`);
+  if(w&&o.status==="dispatched") acts.push(`<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end"><div class="field" style="flex:1;min-width:200px"><label>Delivery note</label><input id="prodDelNote_${o.id}" placeholder="received at site by… (optional)"></div><button class="primary" data-prod-act="delivered">✓ Confirm delivered at site</button></div>`);
+  if(acts.length) h+=`<div style="display:flex;flex-direction:column;gap:10px;padding:12px;border:1px dashed var(--line);border-radius:12px;background:var(--paper-2)">${acts.join("")}</div>`;
+  // materials BOM + PO release
+  if((o.bom_lines||[]).length||o.bom_status!=="none"){
+    h+=`<div><div class="sec-label">Materials BOM <span style="font-weight:400;color:var(--ink-soft);text-transform:none;letter-spacing:0">— ${(o.bom_lines||[]).length} lines · ${(o.bom_lines||[]).filter(l=>l.po_id).length} on a PO</span></div>
+      <div style="overflow-x:auto"><table style="font-size:12.5px;min-width:600px"><thead><tr>${ap&&o.bom_status==="approved"&&openLines.length&&["cutlist","materials","production"].includes(o.status)?"<th></th>":""}<th>Item</th><th>Spec</th><th class="num">Qty</th><th>Unit</th><th class="num">Rate</th><th>Vendor hint</th><th>PO</th></tr></thead><tbody>
+      ${(o.bom_lines||[]).map(l=>{const po=(o.pos||[]).find(x=>x.id===l.po_id);return `<tr>${ap&&o.bom_status==="approved"&&openLines.length&&["cutlist","materials","production"].includes(o.status)?`<td>${l.po_id?"":`<input type="checkbox" data-prod-line="${l.id}" checked>`}</td>`:""}<td>${esc(l.description)}</td><td style="color:var(--ink-soft)">${esc(l.spec||"")}</td><td class="num mono">${esc(l.qty)}</td><td>${esc(l.uom||"")}</td><td class="num">${ap&&!l.po_id&&o.bom_status==="approved"?`<input type="number" step="any" data-prod-rate="${l.id}" value="${l.est_rate??""}" style="width:90px;padding:4px 6px">`:(l.est_rate?fmt(l.est_rate):"—")}</td><td style="color:var(--ink-soft)">${esc(l.vendor_hint||"")}</td><td class="mono">${po?esc(po.po_number):"—"}</td></tr>`;}).join("")||`<tr><td colspan="8" style="color:var(--ink-soft)">No lines — the factory may have uploaded the BOM as a file (see files).</td></tr>`}</tbody></table></div>`;
+    const canPo=ap&&o.bom_status==="approved"&&openLines.length&&["cutlist","materials","production"].includes(o.status);
+    if(canPo) h+=`<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:8px"><div class="field" style="min-width:220px"><label>Material vendor</label><select id="prodVendor_${o.id}">${(cfg.vendors||[]).map(v=>`<option value="${v.id}">${esc(v.name)}</option>`).join("")}</select></div><div class="field" style="width:90px"><label>GST %</label><input type="number" id="prodGst_${o.id}" value="18"></div><div class="field"><label>Expected delivery</label><input type="date" id="prodPoDate_${o.id}"></div><button class="primary" data-prod-act="release_po">Release materials PO for ticked lines →</button><span style="font-size:12px;color:var(--ink-soft)">Creates an approved modular PO and sends it to the vendor (WhatsApp + email) through the supply agent.</span></div>`;
+    h+=`</div>`;
+  }
+  if((o.pos||[]).length) h+=`<div><div class="sec-label">Material purchase orders</div>${o.pos.map(x=>`<div style="display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid var(--line-2);font-size:13px;flex-wrap:wrap"><span><b class="mono">${esc(x.po_number)}</b> · ${esc(x.vendor||"")} · ${esc(x.status)}${x.expected_delivery?" · expected "+prodD(x.expected_delivery):""}</span><span>${fmt(x.total)} incl. GST ${x.pdf?` · <a class="linkbtn" href="${esc(x.pdf)}" target="_blank" style="font-size:13px">PDF</a>`:""}${ap&&x.status==="approved"?` · <button class="linkbtn" style="font-size:13px" data-prod-send="${x.id}">Send to vendor</button>`:""}</span></div>`).join("")}</div>`;
+  // files
+  h+=`<div><div class="sec-label">Files</div>${(o.files||[]).length?o.files.map(f=>`<div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--line-2);font-size:13px"><span>📄 <a href="${esc(f.url||"#")}" target="_blank" style="color:var(--ink);font-weight:600;text-decoration:none">${esc(f.title)}</a> <span style="color:var(--ink-soft);font-size:11.5px">${esc(f.kind)} · ${esc(f.uploaded_by_name||f.uploaded_by_kind)} · ${prodD(f.uploaded_at)}</span></span><span class="lw-pill" style="${f.review_status==="approved"?"color:#2E7D5B":f.review_status==="rejected"?"color:#B4453A":""}">${esc(f.review_status)}</span></div>`).join(""):`<div style="font-size:13px;color:var(--ink-soft)">No files yet — the factory uploads the cutlist and BOM on its desk.</div>`}
+    ${w&&active?`<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px"><select id="prodUpKind_${o.id}" style="width:auto"><option value="drawing">Drawing / sign-off PDF</option><option value="cutlist">Cutlist</option><option value="bom">BOM file</option><option value="other">Other</option></select><input type="file" id="prodUpFile_${o.id}" style="width:auto"><button class="ghost sm" data-prod-act="upload">Upload for the factory</button></div>`:""}</div>`;
+  // message + admin
+  if(w&&active) h+=`<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><input id="prodMsg_${o.id}" placeholder="Message the factory (logged on the order, sent by email/WhatsApp)" style="flex:1;min-width:220px"><button class="ghost sm" data-prod-act="note">Send</button>${o.status!=="on_hold"?`<button class="ghost sm" data-prod-act="hold">Hold</button>`:`<button class="ghost sm" data-prod-act="resume">Resume</button>`}${ap?`<button class="ghost sm" data-prod-act="cancel" style="color:#B4453A">Cancel order</button>`:""}</div>`;
+  // timeline
+  h+=`<div><div class="sec-label">Timeline</div>${(o.events||[]).map(e=>`<div style="display:flex;gap:10px;padding:5px 0;border-bottom:1px solid var(--line-2);font-size:12.5px"><span style="color:var(--ink-soft);font-size:11px;white-space:nowrap;min-width:96px">${prodT(e.created_at)}</span><span><b>${esc(e.kind==="stage"?"Stage → "+(cfg.stage_labels&&cfg.stage_labels[e.to_status]||e.to_status):(PROD_EV_LBL[e.kind]||e.kind))}</b>${e.note?" — "+esc(e.note):""} <span style="color:var(--ink-soft)">· ${esc(e.actor_name||e.actor_kind)}</span></span></div>`).join("")||`<div style="font-size:13px;color:var(--ink-soft)">No activity yet.</div>`}</div>`;
+  host.innerHTML=h;
+  // wiring
+  const q=id=>$("#"+id+"_"+o.id);
+  const run=async(btn,action,payload,okMsg)=>{ if(btn) btn.disabled=true; try{ const r=await prodFn(action,Object.assign({order_id:o.id},payload||{})); toast(okMsg||"Saved"); if(r.order) prodDetailHtml(p,r.order,host,body); return r; }catch(e){ if(btn) btn.disabled=false; toast(e.message||"Could not save"); } };
+  host.querySelectorAll("[data-prod-act]").forEach(b=>b.onclick=async()=>{
+    const a=b.dataset.prodAct;
+    if(a==="release"){ const fid=q("prodFac").value; if(!fid) return toast("Pick a factory first"); if(!confirm("Release this order to the factory? They get the desk link by WhatsApp/email.")) return; const r=await run(b,"release",{factory_id:Number(fid),expected_dispatch:q("prodDate").value||null,note:q("prodRelNote").value},"Released — factory notified"); if(r) pwProduction(p,body); }
+    else if(a==="set_date"){ const d=q("prodSet").value; if(!d) return toast("Pick a date"); await run(b,"set_date",{expected_dispatch:d,note:q("prodSetNote").value},"Date sent to the factory"); }
+    else if(a==="accept_date"){ await run(b,"agree_date",{accept:true},"Date agreed"); }
+    else if(a==="counter_date"){ const d=q("prodCounter").value; if(!d) return toast("Pick the counter date"); await run(b,"agree_date",{accept:false,counter:d},"Counter-proposal sent"); }
+    else if(a==="bom_ok"){ if(!confirm("Approve the BOM? The factory is told and material POs can be released.")) return; const r=await run(b,"review_bom",{decision:"approved",note:q("prodBomNote").value},"BOM approved"); if(r) pwProduction(p,body); }
+    else if(a==="bom_back"){ const n=q("prodBomNote").value.trim(); if(!n) return toast("Tell the factory what to fix"); await run(b,"review_bom",{decision:"rejected",note:n},"Sent back to the factory"); }
+    else if(a==="release_po"){ const ids=[...host.querySelectorAll("[data-prod-line]:checked")].map(x=>Number(x.dataset.prodLine)); if(!ids.length) return toast("Tick at least one line"); const rates={}; host.querySelectorAll("[data-prod-rate]").forEach(x=>{ if(x.value!=="") rates[x.dataset.prodRate]=Number(x.value); }); const vid=q("prodVendor").value; if(!vid) return toast("Pick the material vendor"); if(!confirm(`Release a materials PO for ${ids.length} line(s)? It is created approved and sent to the vendor.`)) return; b.disabled=true; try{ const r=await prodFn("release_po",{order_id:o.id,vendor_id:Number(vid),line_ids:ids,rates,gst_pct:Number(q("prodGst").value)||18,expected_delivery:q("prodPoDate").value||null}); toast(`${r.po_number} created — sending to the vendor…`); await prodSendPo(r.po_id); prodLoadDetail(p,o.id,body); }catch(e){ b.disabled=false; toast(e.message); } }
+    else if(a==="delivered"){ const r=await run(b,"delivered",{note:q("prodDelNote").value},"Delivered — client notified"); if(r) pwProduction(p,body); }
+    else if(a==="toggle_client_wa"){ await run(b,"toggle_client_wa",{on:b.dataset.on==="1"},"Client WhatsApp "+(b.dataset.on==="1"?"on":"off")); }
+    else if(a==="upload"){ const f=q("prodUpFile").files[0]; if(!f) return toast("Choose a file"); if(f.size>12*1024*1024) return toast("File is over 12 MB"); b.disabled=true; const b64=await new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(String(r.result).split(",")[1]);r.onerror=rej;r.readAsDataURL(f);}); await run(b,"upload",{kind:q("prodUpKind").value,filename:f.name,mime:f.type,content_b64:b64},"Uploaded"); }
+    else if(a==="note"){ const t=q("prodMsg").value.trim(); if(!t) return toast("Write the message"); await run(b,"note",{text:t,to_factory:true},"Sent to the factory"); }
+    else if(a==="hold"){ const r=prompt("Put this order on hold — reason for the factory:",""); if(r===null) return; const x=await run(b,"hold",{reason:r},"On hold"); if(x) pwProduction(p,body); }
+    else if(a==="resume"){ const x=await run(b,"resume",{},"Resumed"); if(x) pwProduction(p,body); }
+    else if(a==="cancel"){ const r=prompt("Cancel this production order? Reason:",""); if(r===null) return; if(!confirm("Cancel for good? The factory is told.")) return; const x=await run(b,"cancel",{reason:r},"Cancelled"); if(x) pwProduction(p,body); }
+  });
+  host.querySelectorAll("[data-prod-link]").forEach(b=>b.onclick=async()=>{ try{ const r=await prodFn("factory_link",{factory_id:Number(b.dataset.prodLink)}); await navigator.clipboard.writeText(r.link); toast("Factory desk link copied"); }catch(e){ toast(e.message); } });
+  host.querySelectorAll("[data-prod-send]").forEach(b=>b.onclick=async()=>{ b.disabled=true; await prodSendPo(Number(b.dataset.prodSend)); prodLoadDetail(p,o.id,body); });
+}
+/* Hand an approved materials PO to the supply agent: builds the branded PDF, WhatsApps + emails the vendor, marks it sent. */
+async function prodSendPo(poId){
+  try{ const {data,error}=await sb.functions.invoke("supply-agent",{body:{action:"send",po_id:poId}}); if(error) throw error; const msg=(data&&(data.reply||data.text||data.result||(Array.isArray(data.messages)?data.messages.join(" "):"")))||""; toast(msg?String(msg).replace(/\*/g,"").slice(0,160):"PO sent to the vendor"); }
+  catch(e){ toast("PO created but not sent: "+(e.message||"")+" — send it from Finance → Procurement"); }
+}
+function prodNewModal(p,approved,aps,vers){
+  const ap=!!(prodCfg&&prodCfg.is_approver);
+  openModal(`<div class="modal-h"><h3 class="display">Send to production</h3><button class="x" onclick="closeModal()">×</button></div>
+    <div class="modal-b">
+      <div style="font-size:13px;color:var(--ink-soft);margin-bottom:10px">Amit and Akshay are emailed the moment you press Send; they pick the factory and release it for the cutlist.</div>
+      <div class="field"><label>What goes to production *</label><input id="pn_title" placeholder="e.g. Kitchen + master wardrobe + TV unit"></div>
+      <div class="field"><label>Client sign-off this is based on ${ap?"":"*"}</label><select id="pn_ap">${ap?`<option value="">— no sign-off record (approver override) —</option>`:""}${approved.map(a=>`<option value="${a.id}">✅ ${esc(a.title)} · approved ${prodD(a.decided_at)}</option>`).join("")}${ap?aps.filter(a=>a.status!=="approved").map(a=>`<option value="${a.id}">⏳ ${esc(a.title)} · ${esc(a.status)}</option>`).join(""):""}</select></div>
+      <div class="field"><label>Contract BOQ (optional)</label><select id="pn_boq"><option value="">—</option>${vers.map(v=>`<option value="${v.id}" ${v.is_default?"selected":""}>v${v.version}${v.version_label?" · "+esc(v.version_label):""}${v.locked_at?" · locked":""} · ${fmt(v.total)}</option>`).join("")}</select></div>
+      <div class="field"><label>Scope / notes for the factory</label><textarea id="pn_note" rows="3" placeholder="Rooms, finishes, laminate codes, anything the cutlist must respect"></textarea></div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap"><div class="field" style="flex:1"><label>Expected dispatch (optional)</label><input type="date" id="pn_date"></div><div class="field" style="flex:1;display:flex;align-items:flex-end"><label style="display:flex;gap:8px;align-items:center;font-size:13px;text-transform:none;letter-spacing:0"><input type="checkbox" id="pn_wa" checked style="width:auto"> WhatsApp the client at each stage</label></div></div>
+    </div>
+    <div class="modal-f"><button class="ghost" onclick="closeModal()">Cancel</button><button class="primary" id="pn_go">▶ Send to production</button></div>`);
+  $("#pn_go").onclick=async()=>{
+    const title=$("#pn_title").value.trim(); if(!title) return toast("Give it a title");
+    const apId=$("#pn_ap").value; if(!apId&&!ap) return toast("Pick the client-approved sign-off");
+    const b=$("#pn_go"); b.disabled=true;
+    try{ await prodFn("request",{project_id:p.id,title,approval_id:apId?Number(apId):null,boq_version_id:$("#pn_boq").value?Number($("#pn_boq").value):null,scope_note:$("#pn_note").value,expected_dispatch:$("#pn_date").value||null,client_wa:$("#pn_wa").checked}); closeModal(); toast("Sent — Amit & Akshay have been emailed"); const body=$("#pwSubBody"); if(body) pwProduction(p,body); }
+    catch(e){ b.disabled=false; toast(e.message); }
+  };
+}
+/* Dashboard card: every open production order across projects, "needs you" first. */
+async function renderProductionDesk(){
+  const host=$("#dashProdBody"); if(!host) return;
+  let d; try{ d=await prodFn("desk",{}); }catch(e){ host.innerHTML=`<div class="empty" style="padding:10px 0">Couldn't load the production desk. ${esc(e.message||"")}</div>`; return; }
+  const rows=(d.orders||[]).sort((a,b)=>(b.needs_lintel?1:0)-(a.needs_lintel?1:0)||b.days_in_step-a.days_in_step);
+  const n=k=>rows.filter(o=>o.status===k).length, need=rows.filter(o=>o.needs_lintel).length;
+  const tile=(l,v,c)=>`<div style="flex:1;min-width:110px;background:var(--paper-2);border-radius:10px;padding:10px 12px"><div style="font-size:22px;font-weight:700;color:${c||"var(--ink)"}">${v}</div><div style="font-size:11px;color:var(--ink-soft)">${l}</div></div>`;
+  let h=`<div style="display:flex;gap:8px;flex-wrap:wrap">${tile("Needs you",need,need?"#B4453A":"#2E7D5B")}${tile("Awaiting release",n("requested"),"#946F33")}${tile("Cutlist / BOM",n("released")+n("cutlist"))}${tile("Materials",n("materials"))}${tile("In production",n("production"),"#3E5F8A")}${tile("Dispatched",n("dispatched"),"#2E7D5B")}</div>`;
+  if(!rows.length) h+=`<div class="empty" style="padding:10px 0">Nothing in production. Designers press <b>Send to production</b> on a project (Site → Production) once the client approves the sign-off.</div>`;
+  else h+=`<div style="overflow-x:auto;margin-top:10px"><table style="width:100%;border-collapse:collapse;font-size:12.5px;min-width:640px"><thead><tr style="text-align:left;color:var(--ink-soft);font-size:11px"><th style="padding:5px 8px">Order</th><th style="padding:5px 8px">Project</th><th style="padding:5px 8px">Factory</th><th style="padding:5px 8px">Status</th><th style="padding:5px 8px">Dispatch</th><th class="num" style="padding:5px 8px">Days</th></tr></thead><tbody>
+    ${rows.map(o=>`<tr style="border-top:1px solid var(--line-2);cursor:pointer" data-prod-go="${o.project_id}" data-oid="${o.id}"><td style="padding:6px 8px"><b class="mono">${esc(o.code)}</b><br><span style="font-size:11.5px">${esc(o.title)}</span>${o.needs_lintel?`<br><span class="lw-pill" style="background:#FFF6E2;color:#946F33;border:1px solid var(--brass)">▲ ${esc(PROD_NEED_LBL[o.needs_lintel]||o.needs_lintel)}</span>`:""}</td><td style="padding:6px 8px">${esc(o.project_code||o.project_name)}<br><span style="color:var(--ink-soft);font-size:11px">${esc(o.client_name||"")}</span></td><td style="padding:6px 8px">${esc(o.factory_name||"—")}</td><td style="padding:6px 8px">${prodChip(o)}</td><td style="padding:6px 8px;font-size:12px">${prodDispatchLine(o)}</td><td class="num mono" style="padding:6px 8px;color:${o.days_in_step>7?"#B4453A":"inherit"}">${o.days_in_step}</td></tr>`).join("")}</tbody></table></div>`;
+  host.innerHTML=h;
+  host.querySelectorAll("[data-prod-go]").forEach(el=>el.onclick=()=>prodGo(el.dataset.prodGo,el.dataset.oid));
+}
+
 /* SCOPE-02: Production radar — every active project's Scope Matrix on one founder card
    (admin / sales_head, same gate as Collections). Reads scope_items across projects and
    reuses scopeGaps() so the counts agree line-for-line with each project's "what will be
@@ -5312,8 +5526,8 @@ function warrantyExpiry(startISO,years){ if(!startISO) return null; const d=new 
 const PROJ_GROUPS={
   finance:[["payments","Payments"],["invoices","Tax Invoices"],["packages","Packages"],["scope","Scope Matrix"],["orders","Work Orders"],["margin","On-site Margin"],["procurement","Procurement"],["changes","Change Orders"]],
   studio:[["design","Design"],["moodboard","Moodboard"],["canvas","Canvas"],["vastu","Vastu"]],
-  site:[["kom","Kick-off"],["progress","Progress"],["execution","Execution"],["snags","Snagging"],["documents","Documents"],["team","Team"]]};
-const PROJ_SUB2GROUP={payments:"finance",invoices:"finance",packages:"finance",scope:"finance",orders:"finance",margin:"finance",procurement:"finance",changes:"finance",design:"studio",moodboard:"studio",canvas:"studio",vastu:"studio",kom:"site",progress:"site",execution:"site",snags:"site",documents:"site",team:"site"};
+  site:[["kom","Kick-off"],["production","Production"],["progress","Progress"],["execution","Execution"],["snags","Snagging"],["documents","Documents"],["team","Team"]]};
+const PROJ_SUB2GROUP={payments:"finance",invoices:"finance",packages:"finance",scope:"finance",orders:"finance",margin:"finance",procurement:"finance",changes:"finance",design:"studio",moodboard:"studio",canvas:"studio",vastu:"studio",kom:"site",production:"site",progress:"site",execution:"site",snags:"site",documents:"site",team:"site"};
 let projSubSel={finance:"payments",studio:"design",site:"progress"};
 // Design partners: no Client / Payments / Work Orders (RLS blocks the data anyway).
 // BOQ appears only on projects where the partner is the assigned designer (canBoqProject).
@@ -5384,6 +5598,7 @@ function drawProjectSub(p,sub,body){
   if(sub==="canvas")     return pwCanvas(p,body);
   if(sub==="vastu")      return vastuTab(p,body,"project");
   if(sub==="kom")        return pwKom(p,body);
+  if(sub==="production") return pwProduction(p,body);
   if(sub==="progress")   return pwProgress(p,body);
   if(sub==="execution")  return pwExecution(p,body);
   if(sub==="snags")      return pwSnags(p,body);
@@ -13241,9 +13456,21 @@ function $$(s){ return Array.from(document.querySelectorAll(s)); }
    as an instruction ("do X to get Y"), not a changelog line. */
 const WN_KEY="lsa_seen_build";
 const WHATS_NEW=[
+  {build:"b122",date:"1 Dec 2026",title:"Production desk — modular sign-off to factory dispatch, tracked end to end",points:[
+    "Open a project → <b>Site → Production</b>. Once the client has approved the modular sign-off (Studio → Design → Ask client to approve), press <b>▶ Send to production</b>: Amit and Akshay are emailed and WhatsApped that the project is ready.",
+    "Amit / Akshay open the order, pick the <b>factory</b> and the <b>expected dispatch date</b> and press <b>Release for cutlist</b>. The factory gets its private <b>factory desk</b> link (factory.html) by WhatsApp and email — no login.",
+    "The factory uploads the <b>cutlist</b> and types or pastes the <b>materials BOM</b> on its desk. Review it on the order: <b>Approve BOM</b>, tick the lines, pick the material vendor and press <b>Release materials PO</b> — the PO is created approved and sent to the vendor by the supply agent.",
+    "The factory confirms <b>materials received</b> and then taps the stage as work moves — pasting · cutting · edge banding · boring · pre-assembly · QC · packing — and finally <b>dispatched</b>. You confirm <b>delivered</b> at site.",
+    "Dispatch dates are negotiated on the order: we set a date, the factory agrees or proposes another, we accept or counter. The client gets one WhatsApp line per stage (switch it off per order with <b>Client WhatsApp → switch off</b>).",
+    "Dashboard → <b>Production desk</b> shows every open order across projects with <b>▲ Needs you</b> flags (release · BOM review · date to agree · delivery to confirm) and days in the current step.",
+  ]},
   {build:"b121",date:"1 Dec 2026",title:"Client numbers and emails are visible again",points:[
     "Lead phone numbers and emails show in full again, as before this morning. <b>WhatsApp</b> and <b>Call</b> on a lead open on your phone directly; Reveal is gone.",
     "The <b>💬 Inbox</b> tab on a lead stays: use it when you want to message a client from the Lintel number and keep the thread in the OS.",
+  ]},
+  {build:"b120",date:"1 Dec 2026",title:"Masked calls and the leak radar",points:[
+    "Press <b>Call</b> on a lead and, once the Lintel calling number is switched on, your phone rings first and then the client is connected — they see the Lintel number, you never see theirs. Duration and outcome land on the lead's Activity automatically (a no-answer counts as an RNR attempt). Until it is switched on, Call works as before: a logged 90-second reveal.",
+    "Admin / Sales Head: the Dashboard's <b>Lead vault</b> card now also shows the 90-day <b>Leak radar</b> — per person: leads, lost within 72 hours, lost untouched, went to another studio, reveals, after-hours reveals, denied attempts. ⚑ marks anything at 1.5× the team median; click a row to open that person's leads.",
   ]},
   {build:"b119",date:"1 Dec 2026",title:"Lead inbox — WhatsApp clients from the Lintel number, inside the OS",points:[
     "Open a lead → <b>Activity & Notes → 💬 Inbox</b>: the WhatsApp thread on the Lintel number — Priya, the client and your team in one place. Type and press <b>Enter</b> to reply from the company number; ticks show sent / delivered / read.",
@@ -15406,7 +15633,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b121 · 1 Dec 2026";
+const APP_BUILD = "b122 · 1 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;

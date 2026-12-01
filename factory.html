@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Factory desk · Lintel Space Atelier</title>
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#0D0D27">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{--navy:#0D0D27;--brass:#DFB05E;--brassd:#946F33;--ink:#23233F;--soft:#6B6560;--grey:#9A9490;--line:#E7E2D8;--paper:#FBFAF7;--green:#2E7D5B;--red:#A33C3C;--amber:#B7791F}
+  *{box-sizing:border-box} html,body{margin:0;padding:0}
+  body{background:#F3F1EC;color:var(--ink);font-family:Inter,-apple-system,sans-serif;-webkit-text-size-adjust:100%;padding-bottom:30px}
+  .top{background:var(--navy);border-bottom:3px solid var(--brass);padding:14px 18px;color:#F7F2E9;position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:10px}
+  .brand{font-family:'Bricolage Grotesque',Inter,sans-serif;font-size:14px;letter-spacing:2.5px;text-transform:uppercase;font-weight:500}
+  .brand small{display:block;font-size:8px;letter-spacing:2.6px;text-transform:uppercase;color:var(--brass);margin-top:2px;font-weight:400}
+  .who{font-size:11px;color:var(--brass);letter-spacing:.5px;text-align:right;line-height:1.4}
+  .wrap{max-width:860px;margin:14px auto 0;padding:0 14px}
+  .card{background:#fff;border-radius:14px;box-shadow:0 14px 40px -24px rgba(13,13,39,.35);padding:18px;margin-bottom:12px}
+  h1{font-family:'Bricolage Grotesque',Inter,sans-serif;font-size:22px;margin:0 0 4px;color:var(--navy);letter-spacing:-.01em}
+  h2{font-size:10.5px;font-weight:700;letter-spacing:2px;color:var(--grey);text-transform:uppercase;margin:0 0 4px}
+  h3{font-size:15px;margin:0 0 2px;color:var(--navy)}
+  .rule{width:28px;height:2px;background:var(--brass);margin-bottom:12px}
+  .sub{font-size:13px;color:var(--soft);line-height:1.6}
+  .chip{display:inline-block;padding:3px 11px;border-radius:20px;font-size:11.5px;font-weight:700;background:#FFF6E2;color:var(--brassd);border:1px solid var(--brass)}
+  .chip.green{background:#EEF6EF;color:var(--green);border-color:#9CC7A6} .chip.grey{background:#F1EFEA;color:var(--soft);border-color:var(--line)} .chip.red{background:#FBEDED;color:var(--red);border-color:#E3B4B4} .chip.blue{background:#EDF2FA;color:#3E5F8A;border-color:#B9CBE4}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .btn{border:none;border-radius:10px;padding:10px 16px;font:600 13px Inter;cursor:pointer;background:var(--navy);color:var(--brass)}
+  .btn.ghost{background:#fff;color:var(--brassd);border:1px solid var(--brass)} .btn.sm{padding:7px 12px;font-size:12px} .btn:disabled{opacity:.5;cursor:default}
+  .btn.danger{background:#fff;color:var(--red);border:1px solid #E3B4B4}
+  input,select,textarea{font:500 13px Inter;color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:9px 11px;background:#fff;width:100%}
+  textarea{min-height:68px;resize:vertical}
+  label{display:block;font-size:11px;font-weight:700;color:var(--grey);letter-spacing:.4px;text-transform:uppercase;margin:10px 0 4px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px} @media(max-width:560px){.grid2{grid-template-columns:1fr}}
+  .ord{cursor:pointer;transition:transform .12s} .ord:hover{transform:translateY(-1px)}
+  .ord .meta{font-size:12px;color:var(--soft);margin-top:4px;line-height:1.6}
+  .need{background:#FFF6E2;border:1px solid var(--brass);border-radius:10px;padding:10px 12px;font-size:13px;color:var(--brassd);font-weight:600;margin-top:10px}
+  .steps{display:flex;gap:4px;margin:12px 0 4px;flex-wrap:wrap}
+  .step{flex:1;min-width:84px;text-align:center;font-size:10.5px;font-weight:700;letter-spacing:.3px;padding:8px 4px;border-radius:8px;background:#F1EFEA;color:var(--grey);border:1px solid var(--line)}
+  .step.done{background:#EEF6EF;color:var(--green);border-color:#9CC7A6} .step.now{background:var(--navy);color:var(--brass);border-color:var(--navy)}
+  .stg{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:6px;margin-top:8px}
+  .stg button{border:1px solid var(--line);background:#fff;border-radius:9px;padding:10px 6px;font:600 12px Inter;color:var(--ink);cursor:pointer}
+  .stg button.done{background:#EEF6EF;border-color:#9CC7A6;color:var(--green)} .stg button.now{background:var(--navy);color:var(--brass);border-color:var(--navy)}
+  table{width:100%;border-collapse:collapse;font-size:12.5px} th{text-align:left;font-size:10.5px;color:var(--grey);text-transform:uppercase;letter-spacing:.5px;padding:6px 6px;border-bottom:1px solid var(--line)} td{padding:7px 6px;border-bottom:1px solid #F1EFEA;vertical-align:top}
+  td input{padding:6px 8px;font-size:12.5px}
+  .files a{display:block;font-size:13px;color:var(--navy);text-decoration:none;padding:7px 0;border-bottom:1px solid #F1EFEA} .files a span{color:var(--grey);font-size:11px;margin-left:6px}
+  .ev{display:flex;gap:10px;padding:7px 0;border-bottom:1px solid #F1EFEA;font-size:12.5px} .ev .t{color:var(--grey);font-size:11px;white-space:nowrap;min-width:92px}
+  .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--navy);color:#fff;padding:10px 18px;border-radius:30px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:50} .toast.show{opacity:1}
+  .back{background:none;border:none;color:var(--brassd);font:600 13px Inter;cursor:pointer;padding:0;margin-bottom:10px}
+  .state{text-align:center;padding:30px 10px}
+  .dl{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid #F1EFEA;font-size:13px} .dl b{color:var(--navy)}
+</style>
+</head>
+<body>
+<header class="top"><div class="brand">Lintel Space Atelier<small>Factory desk</small></div><div class="who" id="who"></div></header>
+<main class="wrap" id="wrap"><div class="card"><div class="state"><h1>Opening your desk…</h1></div></div></main>
+<div class="toast" id="toast"></div>
+<script>
+(function(){
+  var FN="https://cxgxmqspvpuizvwfbnjq.supabase.co/functions/v1/production";
+  var token=new URLSearchParams(location.search).get("t")||"";
+  var wrap=document.getElementById("wrap");
+  var D=null, OPEN=Number(sessionStorage.getItem("lsa_f_open_"+token))||null, BY=localStorage.getItem("lsa_f_by")||"";
+  var esc=function(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");};
+  var dS=function(d){if(!d)return "";var x=new Date(String(d).length<=10?d+"T00:00:00":d);return isNaN(+x)?"":x.toLocaleDateString("en-IN",{day:"numeric",month:"short",year:"numeric"});};
+  var tS=function(d){var x=new Date(d);return x.toLocaleDateString("en-IN",{day:"numeric",month:"short"})+" "+x.toLocaleTimeString("en-IN",{hour:"numeric",minute:"2-digit"});};
+  var inr=function(n){return "₹"+Math.round(Number(n)||0).toLocaleString("en-IN");};
+  function toast(m){var t=document.getElementById("toast");t.textContent=m;t.classList.add("show");clearTimeout(toast._t);toast._t=setTimeout(function(){t.classList.remove("show");},2600);}
+  function fail(t,m){wrap.innerHTML='<div class="card"><div class="state"><h1>'+esc(t)+'</h1><div class="sub">'+esc(m)+'</div></div></div>';}
+  if(!token) return fail("Link incomplete","Please open the link exactly as shared by your Lintel contact.");
+  function post(body){ body=Object.assign({t:token,by:BY},body); return fetch(FN,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(j){ if(!j||j.ok===false) throw new Error((j&&j.error)||"Could not save"); return j; }); }
+  function load(){ return fetch(FN+"?t="+encodeURIComponent(token)).then(function(r){return r.json();}).then(function(j){ if(!j||j.ok===false) throw new Error((j&&j.error)||"Could not load"); D=j; render(); }).catch(function(e){ fail("We couldn't open your desk", e.message||"Please check your connection and try again."); }); }
+  function patch(j){ if(j&&j.order){ var i=D.orders.findIndex(function(o){return o.id===j.order.id;}); if(i>=0) D.orders[i]=j.order; else D.orders.unshift(j.order); } render(); }
+  function fileToB64(f){ return new Promise(function(res,rej){ var r=new FileReader(); r.onload=function(){ res(String(r.result).split(",")[1]); }; r.onerror=rej; r.readAsDataURL(f); }); }
+
+  var FLOW=["released","cutlist","materials","production","dispatched","delivered"];
+  var FLOW_LBL={released:"Cutlist",cutlist:"BOM review",materials:"Materials",production:"Production",dispatched:"Dispatched",delivered:"Delivered"};
+  var NEED={upload_cutlist:"Upload the cutlist and submit the materials BOM.",fix_bom:"Lintel sent the BOM back — correct it and resubmit.",confirm_materials:"Confirm when the materials have been received to start production.",update_stage:"Update the production stage as work moves.",agree_date:"Agree to Lintel's dispatch date or propose one."};
+  function needOf(o){ var n=[]; if(o.needs_factory) n.push(NEED[o.needs_factory]); if(o.expected_dispatch&&!o.dispatch_agreed_on&&!o.factory_dispatch&&o.needs_factory!=="agree_date"&&["released","cutlist","materials","production"].indexOf(o.status)>=0) n.push(NEED.agree_date); return n; }
+  function stChip(o){ var c=o.status==="production"?"blue":o.status==="dispatched"||o.status==="delivered"?"green":o.status==="on_hold"?"red":""; return '<span class="chip '+c+'">'+esc(o.status_label)+(o.stage_label?" · "+esc(o.stage_label):"")+'</span>'; }
+
+  function render(){
+    document.getElementById("who").innerHTML=esc(D.factory.name)+(BY?'<br>'+esc(BY):'');
+    var o=OPEN&&D.orders.find(function(x){return x.id===OPEN;});
+    if(o) return renderOrder(o);
+    var open=D.orders.filter(function(x){return x.status!=="delivered";}), done=D.orders.filter(function(x){return x.status==="delivered";});
+    var html='<div class="card"><h2>Welcome</h2><div class="rule"></div><h1>'+esc(D.factory.name)+'</h1><div class="sub">Production orders Lintel Space Atelier has placed with your factory. Open an order to upload the cutlist and BOM, confirm materials, update stages and record dispatch.</div>'
+      +'<label>Your name (shown on every update)</label><div class="row"><input id="byName" value="'+esc(BY)+'" placeholder="e.g. Sumit" style="max-width:260px"><button class="btn sm ghost" id="bySave">Save</button></div></div>';
+    if(!open.length) html+='<div class="card"><div class="state"><h3>No open orders</h3><div class="sub">New orders from Lintel appear here the moment they are released.</div></div></div>';
+    html+=open.map(card).join("");
+    if(done.length) html+='<div class="card"><h2>Delivered</h2><div class="rule"></div>'+done.map(function(x){return '<div class="dl"><span><b>'+esc(x.code)+'</b> · '+esc(x.title)+'<br><span class="sub">'+esc(x.client_name||x.project_name)+'</span></span><span class="sub">'+dS(x.delivered_at)+'</span></div>';}).join("")+'</div>';
+    wrap.innerHTML=html;
+    document.getElementById("bySave").onclick=function(){ BY=document.getElementById("byName").value.trim(); localStorage.setItem("lsa_f_by",BY); toast("Saved"); render(); };
+    wrap.querySelectorAll("[data-open]").forEach(function(el){ el.onclick=function(){ OPEN=Number(el.dataset.open); sessionStorage.setItem("lsa_f_open_"+token,OPEN); render(); window.scrollTo(0,0); }; });
+  }
+  function card(o){ var need=needOf(o); return '<div class="card ord" data-open="'+o.id+'"><div class="row" style="justify-content:space-between"><div><h3>'+esc(o.code)+' · '+esc(o.title)+'</h3><div class="meta">'+esc(o.client_name||o.project_name)+(o.project_code?' · '+esc(o.project_code):'')+'<br>Dispatch: '+(o.dispatch_agreed_on?'<b style="color:var(--green)">'+dS(o.dispatch_agreed_on)+' agreed</b>':o.factory_dispatch?'you proposed <b>'+dS(o.factory_dispatch)+'</b> — awaiting Lintel':o.expected_dispatch?'Lintel expects <b>'+dS(o.expected_dispatch)+'</b>':'not set')+'</div></div>'+stChip(o)+'</div>'+(need.length?'<div class="need">▲ '+esc(need[0])+'</div>':'')+'</div>'; }
+
+  function renderOrder(o){
+    var need=needOf(o); var fi=FLOW.indexOf(o.status);
+    var html='<button class="back" id="back">← All orders</button>';
+    html+='<div class="card"><div class="row" style="justify-content:space-between"><div><h2>'+esc(o.code)+'</h2><h1 style="font-size:20px">'+esc(o.title)+'</h1><div class="sub">'+esc(o.client_name||o.project_name)+(o.project_code?' · '+esc(o.project_code):'')+(o.scope_note?'<br>'+esc(o.scope_note):'')+'</div></div>'+stChip(o)+'</div>'
+      +'<div class="steps">'+FLOW.map(function(s,i){return '<div class="step '+(i<fi?'done':i===fi?'now':'')+'">'+FLOW_LBL[s]+'</div>';}).join("")+'</div>'
+      +(o.status==="on_hold"?'<div class="need" style="background:#FBEDED;border-color:#E3B4B4;color:var(--red)">On hold'+(o.hold_reason?': '+esc(o.hold_reason):'')+'. Lintel will resume this order.</div>':'')
+      +need.map(function(n){return '<div class="need">▲ '+esc(n)+'</div>';}).join("")+'</div>';
+
+    // dispatch date
+    html+='<div class="card"><h2>Dispatch date</h2><div class="rule"></div>';
+    if(o.dispatch_agreed_on) html+='<div class="sub">Agreed dispatch: <b style="color:var(--green);font-size:15px">'+dS(o.dispatch_agreed_on)+'</b>'+(o.dispatch_agreed_by?' · agreed by '+esc(o.dispatch_agreed_by):'')+'</div><div class="sub" style="margin-top:6px">Running late? Propose a new date below and Lintel will confirm.</div>';
+    else if(o.factory_dispatch) html+='<div class="sub">You proposed <b>'+dS(o.factory_dispatch)+'</b>'+(o.factory_dispatch_note?' — '+esc(o.factory_dispatch_note):'')+'. Waiting for Lintel to accept or counter.</div>';
+    else if(o.expected_dispatch) html+='<div class="sub">Lintel expects dispatch on <b style="font-size:15px">'+dS(o.expected_dispatch)+'</b>.</div><div class="row" style="margin-top:10px"><button class="btn" id="agreeDate">Agree to '+dS(o.expected_dispatch)+'</button></div>';
+    else html+='<div class="sub">Lintel has not set a dispatch date yet. You can propose one.</div>';
+    if(o.status!=="dispatched"&&o.status!=="delivered") html+='<div class="grid2" style="margin-top:8px"><div><label>'+(o.dispatch_agreed_on||o.expected_dispatch?'Propose a different date':'Propose a date')+'</label><input type="date" id="propDate"></div><div><label>Reason / note</label><input id="propNote" placeholder="e.g. laminate stock arrives on the 9th"></div></div><div class="row" style="margin-top:10px"><button class="btn ghost" id="propose">Propose this date</button></div>';
+    html+='</div>';
+
+    // cutlist + BOM
+    var canBom=["released","cutlist"].indexOf(o.status)>=0 && o.status!=="on_hold";
+    var openLines=o.bom_lines.filter(function(l){return !l.po_id;}), poLines=o.bom_lines.filter(function(l){return l.po_id;});
+    html+='<div class="card"><h2>Cutlist &amp; materials BOM</h2><div class="rule"></div>';
+    html+='<div class="row"><span class="chip '+(o.bom_status==="approved"?"green":o.bom_status==="rejected"?"red":o.bom_status==="submitted"?"blue":"grey")+'">BOM '+esc(o.bom_status==="none"?"not submitted":o.bom_status)+'</span>'+(o.cutlist_files?'<span class="chip grey">'+o.cutlist_files+' cutlist file'+(o.cutlist_files>1?'s':'')+'</span>':'')+'</div>';
+    if(o.bom_status==="rejected"&&o.bom_review_note) html+='<div class="need" style="background:#FBEDED;border-color:#E3B4B4;color:var(--red)">Lintel: '+esc(o.bom_review_note)+'</div>';
+    if(o.bom_status==="approved"&&o.bom_review_note) html+='<div class="sub" style="margin-top:8px">Lintel: '+esc(o.bom_review_note)+'</div>';
+    var fl=o.files.filter(function(f){return f.kind==="cutlist"||f.kind==="bom"||f.kind==="drawing";});
+    if(fl.length) html+='<div class="files" style="margin-top:10px">'+fl.map(function(f){return '<a href="'+esc(f.url||"#")+'" target="_blank">📄 '+esc(f.title)+'<span>'+esc(f.kind)+' · '+dS(f.uploaded_at)+(f.review_status!=="pending"?' · '+esc(f.review_status):'')+'</span></a>';}).join("")+'</div>';
+    if(o.status!=="delivered"&&o.status!=="dispatched"&&o.status!=="on_hold") html+='<div class="grid2" style="margin-top:8px"><div><label>Upload a file</label><select id="upKind"><option value="cutlist">Cutlist (PDF / Excel / CSV)</option><option value="bom">Materials BOM file</option><option value="drawing">Drawing</option><option value="other">Other</option></select></div><div><label>&nbsp;</label><input type="file" id="upFile"></div></div><div class="row" style="margin-top:8px"><button class="btn ghost sm" id="upGo">Upload</button><span class="sub" id="upHint"></span></div>';
+    html+='<label style="margin-top:14px">Materials to be procured by Lintel</label>';
+    if(poLines.length){ html+='<div class="sub" style="margin-bottom:6px">Already on a purchase order:</div><table><thead><tr><th>Item</th><th>Spec</th><th>Qty</th><th>PO</th></tr></thead><tbody>'+poLines.map(function(l){var po=o.pos.find(function(p){return p.id===l.po_id;});return '<tr><td>'+esc(l.description)+'</td><td>'+esc(l.spec||"")+'</td><td>'+esc(l.qty)+' '+esc(l.uom||"")+'</td><td>'+esc(po?po.po_number:"")+'</td></tr>';}).join("")+'</tbody></table>'; }
+    html+='<table id="bomT"><thead><tr><th style="width:34%">Item</th><th>Spec / brand</th><th style="width:70px">Qty</th><th style="width:70px">Unit</th><th style="width:90px">Rate (opt.)</th><th>Preferred vendor</th>'+(canBom?'<th></th>':'')+'</tr></thead><tbody>'
+      +(openLines.length?openLines:(canBom?[{}]:[])).map(function(l){return bomRow(l,canBom);}).join("")+'</tbody></table>';
+    if(canBom) html+='<div class="row" style="margin-top:10px"><button class="btn ghost sm" id="bomAdd">+ Add line</button><button class="btn ghost sm" id="bomPaste">Paste from Excel</button><span style="flex:1"></span><input id="bomNote" placeholder="Note to Lintel (optional)" style="max-width:280px"><button class="btn" id="bomSubmit">'+(o.bom_status==="submitted"?"Resubmit BOM":"Submit BOM for approval")+'</button></div>';
+    html+='</div>';
+
+    // materials POs
+    if(o.pos.length) html+='<div class="card"><h2>Material purchase orders</h2><div class="rule"></div>'+o.pos.map(function(p){return '<div class="dl"><span><b>'+esc(p.po_number)+'</b> · '+esc(p.vendor||"")+'<br><span class="sub">'+esc(p.status)+(p.expected_delivery?' · expected '+dS(p.expected_delivery):'')+'</span></span><span>'+(p.pdf?'<a class="btn ghost sm" style="text-decoration:none" href="'+esc(p.pdf)+'" target="_blank">PDF</a>':'')+'</span></div>';}).join("")
+      +(o.status==="materials"?'<label>Materials received?</label><div class="row"><input id="matNote" placeholder="Note (e.g. 2 boards short, informed vendor)" style="flex:1;min-width:200px"><button class="btn" id="matGo">Confirm receipt &amp; start production</button></div>':'')+'</div>';
+    else if(o.status==="materials") html+='<div class="card"><h2>Materials</h2><div class="rule"></div><div class="sub">Lintel is releasing the material POs. Confirm here once everything has arrived.</div><label>Materials received?</label><div class="row"><input id="matNote" placeholder="Note (optional)" style="flex:1;min-width:200px"><button class="btn" id="matGo">Confirm receipt &amp; start production</button></div></div>';
+
+    // stages
+    if(o.status==="production"){
+      var si=D.stages.indexOf(o.stage);
+      html+='<div class="card"><h2>Production stage</h2><div class="rule"></div><div class="sub">Tap the stage the order is in now. Lintel and the client see it instantly.</div><div class="stg">'+D.stages.map(function(s,i){return '<button data-stage="'+s+'" class="'+(i<si?'done':i===si?'now':'')+'">'+esc(D.stage_labels[s])+'</button>';}).join("")+'</div>'
+        +'<label>Dispatch</label><div class="grid2"><input id="dVeh" placeholder="Vehicle no. (optional)"><input id="dDrv" placeholder="Driver / contact (optional)"></div><div class="row" style="margin-top:8px"><input id="dNote" placeholder="Note (optional)" style="flex:1;min-width:180px"><button class="btn" id="dispatchGo">Mark dispatched to site</button></div>'
+        +'<div class="grid2" style="margin-top:8px"><div><label>Attach challan / QC / photos</label><select id="upKind2"><option value="challan">Delivery challan</option><option value="qc">QC report</option><option value="photo">Photo</option></select></div><div><label>&nbsp;</label><input type="file" id="upFile2"></div></div><div class="row" style="margin-top:8px"><button class="btn ghost sm" id="upGo2">Upload</button></div></div>';
+    }
+    if(o.status==="dispatched"){ var pf=o.files.filter(function(f){return f.kind==="challan"||f.kind==="qc"||f.kind==="photo";}); html+='<div class="card"><h2>Dispatched</h2><div class="rule"></div><div class="sub">Dispatched '+dS(o.dispatched_at)+(o.dispatch_note?' — '+esc(o.dispatch_note):'')+'. Lintel confirms delivery at site.</div>'+(pf.length?'<div class="files" style="margin-top:8px">'+pf.map(function(f){return '<a href="'+esc(f.url||"#")+'" target="_blank">📎 '+esc(f.title)+'<span>'+esc(f.kind)+'</span></a>';}).join("")+'</div>':'')+'<div class="grid2" style="margin-top:8px"><div><label>Attach challan / photos</label><select id="upKind2"><option value="challan">Delivery challan</option><option value="photo">Photo</option></select></div><div><label>&nbsp;</label><input type="file" id="upFile2"></div></div><div class="row" style="margin-top:8px"><button class="btn ghost sm" id="upGo2">Upload</button></div></div>'; }
+
+    // messages + log
+    html+='<div class="card"><h2>Message Lintel</h2><div class="rule"></div><div class="row"><input id="msg" placeholder="Question or update for the Lintel team" style="flex:1;min-width:200px"><button class="btn ghost" id="msgGo">Send</button></div></div>';
+    html+='<div class="card"><h2>Activity</h2><div class="rule"></div>'+(o.events.length?o.events.map(function(e){return '<div class="ev"><span class="t">'+tS(e.created_at)+'</span><span><b>'+esc(evLabel(e))+'</b>'+(e.note?' — '+esc(e.note):'')+'<br><span class="sub">'+esc(e.actor_name||e.actor_kind)+'</span></span></div>';}).join(""):'<div class="sub">No activity yet.</div>')+'</div>';
+    wrap.innerHTML=html;
+
+    document.getElementById("back").onclick=function(){ OPEN=null; sessionStorage.removeItem("lsa_f_open_"+token); render(); };
+    var q=function(id){return document.getElementById(id);};
+    var act=function(btn,body,okMsg){ return function(){ if(!BY){ var n=prompt("Your name (shown on the update):",""); if(!n) return; BY=n.trim(); localStorage.setItem("lsa_f_by",BY); } btn.disabled=true; post(Object.assign({order_id:o.id},typeof body==="function"?body():body)).then(function(j){ toast(okMsg); patch(j); }).catch(function(e){ btn.disabled=false; toast(e.message); }); }; };
+    if(q("agreeDate")) q("agreeDate").onclick=act(q("agreeDate"),{action:"agree_date"},"Dispatch date agreed");
+    if(q("propose")) q("propose").onclick=act(q("propose"),function(){ return {action:"propose_date",date:q("propDate").value,note:q("propNote").value}; },"Proposed to Lintel");
+    if(q("matGo")) q("matGo").onclick=act(q("matGo"),function(){ return {action:"materials_received",note:q("matNote").value}; },"Production started");
+    if(q("dispatchGo")) q("dispatchGo").onclick=function(){ if(!confirm("Mark this order as dispatched to site?")) return; act(q("dispatchGo"),function(){ return {action:"dispatch",note:q("dNote").value,vehicle:q("dVeh").value,driver:q("dDrv").value}; },"Dispatched — Lintel notified")(); };
+    if(q("msgGo")) q("msgGo").onclick=act(q("msgGo"),function(){ return {action:"note",text:q("msg").value}; },"Sent to the Lintel team");
+    wrap.querySelectorAll("[data-stage]").forEach(function(b){ b.onclick=act(b,{action:"stage",stage:b.dataset.stage},"Stage updated"); });
+    var upload=function(fileEl,kindEl,btn){ return function(){ var f=fileEl.files[0]; if(!f) return toast("Choose a file first"); if(f.size>12*1024*1024) return toast("File is over 12 MB"); btn.disabled=true; var h=q("upHint"); if(h) h.textContent="Uploading…"; fileToB64(f).then(function(b64){ return post({action:"upload",order_id:o.id,kind:kindEl.value,filename:f.name,mime:f.type,content_b64:b64}); }).then(function(j){ toast("Uploaded"); patch(j); }).catch(function(e){ btn.disabled=false; if(h) h.textContent=""; toast(e.message); }); }; };
+    if(q("upGo")) q("upGo").onclick=upload(q("upFile"),q("upKind"),q("upGo"));
+    if(q("upGo2")) q("upGo2").onclick=upload(q("upFile2"),q("upKind2"),q("upGo2"));
+    if(q("bomAdd")) q("bomAdd").onclick=function(){ q("bomT").querySelector("tbody").insertAdjacentHTML("beforeend",bomRow({},true)); bindDel(); };
+    if(q("bomPaste")) q("bomPaste").onclick=function(){ var txt=prompt("Paste rows copied from Excel (Item ⇥ Spec ⇥ Qty ⇥ Unit ⇥ Rate ⇥ Vendor):",""); if(!txt) return; var tb=q("bomT").querySelector("tbody"); txt.split(/\r?\n/).forEach(function(line){ var c=line.split("\t"); if(!c[0]||!c[0].trim()) return; tb.insertAdjacentHTML("beforeend",bomRow({description:c[0],spec:c[1]||"",qty:c[2]||"",uom:c[3]||"",est_rate:c[4]||"",vendor_hint:c[5]||""},true)); }); bindDel(); };
+    function bindDel(){ wrap.querySelectorAll("[data-del]").forEach(function(b){ b.onclick=function(){ b.closest("tr").remove(); }; }); }
+    bindDel();
+    if(q("bomSubmit")) q("bomSubmit").onclick=function(){ var lines=[]; q("bomT").querySelectorAll("tbody tr").forEach(function(tr){ var v=function(k){var el=tr.querySelector('[data-k="'+k+'"]');return el?el.value.trim():"";}; if(v("description")) lines.push({description:v("description"),spec:v("spec"),qty:v("qty"),uom:v("uom"),est_rate:v("est_rate"),vendor_hint:v("vendor_hint")}); }); if(!lines.length&&!o.files.some(function(f){return f.kind==="bom";})) return toast("Add the material lines or upload a BOM file first"); act(q("bomSubmit"),{action:"submit_bom",lines:lines,note:q("bomNote").value},"BOM submitted — Lintel will review")(); };
+  }
+  function bomRow(l,edit){ l=l||{}; if(!edit) return '<tr><td>'+esc(l.description)+'</td><td>'+esc(l.spec||"")+'</td><td>'+esc(l.qty)+'</td><td>'+esc(l.uom||"")+'</td><td>'+(l.est_rate?inr(l.est_rate):"")+'</td><td>'+esc(l.vendor_hint||"")+'</td></tr>';
+    return '<tr><td><input data-k="description" value="'+esc(l.description||"")+'" placeholder="18 mm BWP ply"></td><td><input data-k="spec" value="'+esc(l.spec||"")+'" placeholder="Century Sainik 710, 8×4"></td><td><input data-k="qty" type="number" step="any" value="'+esc(l.qty||"")+'"></td><td><input data-k="uom" value="'+esc(l.uom||"")+'" placeholder="nos"></td><td><input data-k="est_rate" type="number" step="any" value="'+esc(l.est_rate||"")+'"></td><td><input data-k="vendor_hint" value="'+esc(l.vendor_hint||"")+'" placeholder="optional"></td><td><button class="btn danger sm" data-del="1" type="button">✕</button></td></tr>'; }
+  function evLabel(e){ var L={requested:"Sent for production",released:"Released to factory",cutlist:"Cutlist uploaded",file:"File uploaded",bom_submitted:"BOM submitted",bom_approved:"BOM approved",bom_rejected:"BOM sent back",po_released:"Material PO released",materials_received:"Materials received · production started",stage:"Stage → "+(e.to_status?(D.stage_labels[e.to_status]||e.to_status):""),date_proposed:"Dispatch date proposed",date_agreed:"Dispatch date agreed",dispatched:"Dispatched to site",delivered:"Delivered",hold:"On hold",resumed:"Resumed",cancelled:"Cancelled",note:"Message"}; return L[e.kind]||e.kind; }
+  load();
+})();
+</script>
+</body>
+</html>
