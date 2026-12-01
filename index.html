@@ -11199,7 +11199,7 @@ async function gBoqList(p, body, versions){
       <td style="padding:9px 10px;color:var(--ink-soft)">${i+1}</td>
       <td style="padding:9px 10px">
         <a data-open="${v.id}" style="color:var(--brass);font-weight:700;cursor:pointer;text-decoration:underline;text-underline-offset:2px">${esc(nm)}</a>${(canWrite()||gPartnerCanEdit(v))?` <button class="linkbtn" data-rename="${v.id}" title="Rename this BOQ" style="font-size:11px">✎</button>`:""}
-        <div style="font-size:11px;color:var(--ink-soft);margin-top:2px">${esc(v.version_label||("v"+v.version))}${badges?" · "+badges:""}${(canWrite()&&!v.locked_at)?` · <button class="linkbtn" data-final="${v.id}" title="Mark this BOQ as the Final quote — it locks immediately and only Amit can change it afterwards" style="font-size:11px;color:#3C7A4E;font-weight:700">★ Mark Final</button>`:""}</div>
+        <div style="font-size:11px;color:var(--ink-soft);margin-top:2px">${esc(v.version_label||("v"+v.version))}${badges?" · "+badges:""}${(canWrite()&&!v.locked_at&&gReviewStatus(v)==="approved")?` · <button class="linkbtn" data-final="${v.id}" title="Mark this BOQ as the Final quote — it locks immediately and only Amit can change it afterwards" style="font-size:11px;color:#3C7A4E;font-weight:700">★ Mark Final</button>`:(canWrite()&&!v.locked_at&&gReviewStatus(v)!=="approved")?` · <span style="font-size:10px;color:var(--ink-soft)" title="Submit this BOQ for LQS review and get it approved before it can be marked Final / sent to the client">⏳ needs LQS approval</span>`:""}</div>
       </td>
       <td style="padding:9px 10px;text-align:right;font-weight:600;font-variant-numeric:tabular-nums">${v.total!=null?fmt(Number(v.total)):"—"}</td>
       <td style="padding:9px 10px">${esc(who(v.created_by))}<div style="font-size:11px;color:var(--ink-soft)">${dt(v.created_at)}</div></td>
@@ -11451,7 +11451,7 @@ function gPartnerOwns(v){ return !!(G.partnerBoq && v && me && String(v.created_
 function gReviewStatus(v){ return ((v||G.ver||{}).review_status)||"none"; }
 function gPartnerCanEdit(v){ return gPartnerOwns(v) && ["none","returned"].includes(gReviewStatus(v)); }
 function gIsPartnerBoq(v){ v=v||G.ver||{}; return PROFILE_ROLES[v.created_by]==="design_partner"; }
-function gNeedsApproval(v){ v=v||G.ver||{}; return gIsPartnerBoq(v) && gReviewStatus(v)!=="approved"; }
+function gNeedsApproval(v){ v=v||G.ver||{}; return !v.locked_at && gReviewStatus(v)!=="approved"; }  // LQS-01: every unlocked BOQ needs review+approval before client submission
 function gCanApprove(p){ return canWrite() && (isAdminLevel() || (p&&p.consultant_id&&String(p.consultant_id)===String(myTeamId()))); }
 function gCanEdit(){ return (canWrite()||gPartnerCanEdit(G.ver)) && (!gLocked() || isBoqAdmin()); }
 
@@ -11481,6 +11481,14 @@ function gLockBanner(){
     return box("#F6E7E3","#D9A79B",`🔒 <b>This BOQ is locked.</b> Frozen on ${esc(when)} because ${esc(why)}${sent}. Only Amit can change it — use <b>New revision</b> to quote a variation.`);
   if(L.locked && isBoqAdmin())
     return box("#FBF5E6","#D4B06A",`🔓 <b>Locked BOQ — you are editing as admin.</b> Frozen ${esc(when)} (${esc(why)})${sent}. Changes are recorded against your name.`);
+  const lqv=(G.ver||{}).lqs_verdict;
+  if(lqv && rs!=="approved" && !L.locked){
+    const good=lqv==="looks_good"; const ff=(G.ver.lqs_findings||[]);
+    return box(good?"#EAF3EC":"#FBF5E6", good?"#9CC5A6":"#D4B06A",
+      `${good?"✅":"✍️"} <b>LQS cost review — ${good?"looks good":"needs revision"}.</b> ${esc(G.ver.lqs_summary||"")}`
+      + (ff.length?`<ul style="margin:8px 0 2px;padding-left:18px">${ff.slice(0,10).map(x=>`<li style="margin-bottom:3px"><b style="font-size:9px;text-transform:uppercase;color:${x.severity==='high'?'#B4453A':x.severity==='medium'?'#C08A2E':'#6B7280'}">${esc(x.severity||'')}</b> ${esc(x.item?x.item+' — ':'')}${esc(x.finding)} <i style="color:#3C7A4E">→ ${esc(x.recommendation)}</i></li>`).join("")}</ul>`:"")
+      + `<div style="margin-top:6px;color:var(--ink-soft);font-size:11.5px">Full comments emailed to the consultant (cc Amit, Rafiya, Akshay). ${rs==='submitted'?'An approver must approve before this goes to the client.':'Fix &amp; resubmit, then an approver signs off.'}</div>`);
+  }
   if(L.sentAt)
     return box("#EAF0F6","#A9C2DA",`📤 <b>Proposal emailed to the client on ${esc(new Date(L.sentAt).toLocaleDateString("en-IN",{day:"2-digit",month:"short",year:"numeric"}))}.</b> This BOQ locks automatically once the lead converts or a payment is received.`);
   return "";
@@ -11526,13 +11534,13 @@ function gRender(p, body){
     </div>
     <div class="gact">
       ${ro?'':`<button class="ghost" id="gSave">Save now</button>`}
-      ${(G.partnerBoq&&gPartnerCanEdit(G.ver)&&!L.locked)?`<button class="primary" id="gSubmit" title="Send this BOQ to the project's design consultant for approval">📨 Submit for approval</button>`:''}
-      ${(gCanApprove(p)&&gIsPartnerBoq()&&gReviewStatus()==="submitted")?`<button class="primary" id="gApprove" title="Approve this design partner BOQ — it can then be shared with the client">✅ Approve</button><button class="ghost" id="gReturn" title="Send it back to the design partner with a note">↩ Send back</button>`:''}
+      ${((((G.partnerBoq&&gPartnerCanEdit(G.ver))||(canWrite()&&!G.partnerBoq&&["none","returned"].includes(gReviewStatus())))&&!L.locked))?`<button class="primary" id="gSubmit" title="Submit this BOQ to the LQS cost review — it audits the BOQ and emails comments; a human then approves before it can go to the client">📨 Submit for LQS review</button>`:''}
+      ${(gReviewStatus()==="submitted"&&!L.locked&&(gIsPartnerBoq()?gCanApprove(p):isAdminLevel()))?`<button class="primary" id="gApprove" title="Approve this BOQ after the LQS review — it can then be shared with the client">✅ Approve</button><button class="ghost" id="gReturn" title="Send it back to the consultant with a note">↩ Send back</button>`:''}
       ${(G.partnerBoq&&gPartnerOwns(G.ver)&&gReviewStatus()==="approved"&&!L.locked)?`<button class="ghost" id="gReqEdit" title="Ask the design consultant to reopen this approved BOQ so you can edit it">✏️ Request edit</button>`:''}
       ${(gCanApprove(p)&&gIsPartnerBoq()&&gReviewStatus()==="edit_requested")?`<button class="primary" id="gEditOk" title="Reopen this BOQ for the design partner to edit">✅ Approve edit</button><button class="ghost" id="gEditNo" title="Decline — keep the BOQ approved">✖ Decline</button>`:''}
-      ${canWrite()&&gNeedsApproval()?`<span class="s2l-chip s2l-queued" style="animation:none;align-self:center" title="Design partner BOQ — the project's design consultant must approve it before it is shared with the client">⏳ Approval needed before sharing</span>`:''}
+      ${canWrite()&&gNeedsApproval()?`<span class="s2l-chip s2l-queued" style="animation:none;align-self:center" title="This BOQ must pass the LQS cost review and be approved before it can be shared with the client">⏳ LQS approval needed before sharing</span>`:''}
       ${canWrite()&&!gNeedsApproval()?`<button class="ghost" id="gSendProp" title="Email this proposal to the client from contact@lintelspace.com, BCC'ing the assigned team">📤 ${L.sentAt?'Resend':'Send'} proposal</button>`:''}
-      ${!ro&&!L.locked&&!G.partnerBoq?`<button class="ghost" id="gFinal" title="Freeze this BOQ exactly as shared — then raise a new option for a different finish">🔒 Finalise &amp; lock</button>`:''}
+      ${!ro&&!L.locked&&!G.partnerBoq&&!gNeedsApproval()?`<button class="ghost" id="gFinal" title="Freeze this BOQ exactly as shared — then raise a new option for a different finish">🔒 Finalise &amp; lock</button>`:''}
       ${(canWrite()||G.partnerBoq)&&L.locked?`<button class="ghost" id="gRevise" title="Copy this BOQ into a new, unlocked version — quote a different finish or a change-order while this one stays frozen">＋ New option</button>`:''}
       <button class="ghost" id="gCsv">Export CSV</button>
       ${canWrite()?`<button class="ghost" id="gRfq" title="Request vendor quotations — download this BOQ unpriced, import filled quotes to compare">📨 RFQ</button>`:''}
@@ -12958,8 +12966,8 @@ async function gReviewAction(p, body, next){
 
   let patch={review_status:next}, note=null, msg="";
   if(next==="submitted"){
-    if(!gPartnerCanEdit(v)) return;
-    if(!confirm(`Submit "${nm}" to ${cons} for approval?\n\nYou won't be able to edit it until it is approved or sent back.`)) return;
+    if(!(gPartnerCanEdit(v)||(canWrite()&&!G.partnerBoq&&["none","returned"].includes(gReviewStatus(v))&&!v.locked_at))) return;
+    if(!confirm(`Submit "${nm}" for LQS cost review?\n\nThe LQS audits the BOQ and emails comments (to you, cc Amit/Rafiya/Akshay); a human then approves before it can go to the client. You won't be able to edit it until it is approved or sent back.`)) return;
     if(typeof gStopAutosave==="function") gStopAutosave();
     let saved=false; try{ saved=await gSave(p,true); }catch(e){ saved=false; }
     if(!saved) return toast("Not submitted — the BOQ could not be saved first. Reload the page, sign in again and try once more.", 8000);
@@ -12985,8 +12993,19 @@ async function gReviewAction(p, body, next){
   Object.assign(v,patch); if(G.versions){ const gv=G.versions.find(x=>String(x.id)===String(G.boqId)); if(gv) Object.assign(gv,patch); }
   gLogActivity(p,msg);
   notify(next);
-  toast(next==="submitted"?"Submitted for approval":next==="approved"?"Approved":next==="returned"?"Sent back":next==="edit_approved"?"Reopened for editing":"Edit request declined");
+  toast(next==="submitted"?"Submitted — LQS cost review running…":next==="approved"?"Approved":next==="returned"?"Sent back":next==="edit_approved"?"Reopened for editing":"Edit request declined");
   gRender(p,body);
+  if(next==="submitted"){
+    // LQS-01: fire the AI cost review — audits the BOQ, emails comments, stores the verdict
+    sb.functions.invoke("lqs-review",{body:{boq_version_id:G.boqId}}).then(({data,error})=>{
+      if(error){ toast("LQS review couldn't run automatically — an approver can still review manually",7000); return; }
+      if(data&&data.ok){
+        if(G.ver&&String(G.ver.id)===String(G.boqId)) Object.assign(G.ver,{lqs_verdict:data.verdict,lqs_summary:data.summary,lqs_findings:data.findings});
+        toast("LQS review: "+(data.verdict==="looks_good"?"looks good ✅":"needs revision ✍️")+" — comments emailed (cc Amit, Rafiya, Akshay)",7000);
+        gRender(p,body);
+      }
+    }).catch(()=>{});
+  }
 }
 async function gSendProposal(p, body){
   if(!canWrite()||!G.boqId) return;
@@ -13032,6 +13051,7 @@ async function gSendProposal(p, body){
 async function gFinaliseLock(p, body){
   if(!canWrite()||!G.boqId||gLocked()) return;
   const v=G.ver||{};
+  if(gNeedsApproval(v)) return toast("This BOQ needs LQS approval first — submit it for LQS review and get it approved before finalising & locking it.",7000);
   // One Final per project: block if another project BOQ is already finalised (admin must unlock it first).
   if(G.projectId){
     const {data:ef}=await sb.from("boq_versions").select("id,version,version_label,title").eq("project_id",G.projectId).eq("locked_reason","finalised").not("locked_at","is",null).neq("id",G.boqId).limit(1);
@@ -13059,6 +13079,7 @@ async function gListMarkFinal(p, versionId, versions, body){
   if(!canWrite()) return;                         // staff only (designer/sales/presales/admin)
   const v=(versions||[]).find(x=>String(x.id)===String(versionId)); if(!v) return;
   if(v.locked_at){ toast("This BOQ is already locked."); return; }
+  if(gReviewStatus(v)!=="approved"){ toast("This BOQ needs LQS approval first — open it, submit for LQS review, and get it approved before marking it Final.",7000); return; }
   const nameOf=x=>(x.title&&x.title.trim())||x.version_label||("v"+x.version);
   const existingFinal=(versions||[]).find(x=>x.locked_at&&x.locked_reason==='finalised');
   if(existingFinal){
@@ -15266,7 +15287,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b116 · 1 Dec 2026";
+const APP_BUILD = "b117 · 1 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
