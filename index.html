@@ -1648,11 +1648,91 @@ async function vaultFetch(l,field,reason){
   if(!data||data.ok===false){ toast((data&&data.why)||"Not allowed",5000); return null; }
   return data;
 }
-// WhatsApp a lead: the number is fetched for this one send and never shown
+// LEADS-02: WhatsApp a lead = open the OS Inbox on the company number with the message drafted.
+// The number never reaches the device; the send goes through the lead-inbox edge function.
 async function vaultWa(l,message,label){
-  const r=await vaultFetch(l,"phone","WhatsApp · "+(label||"message")); if(!r) return;
+  window._inboxDraft={lead:Number(l.id),text:message||"",label:label||""};
+  activeLead=Number(l.id); leadTab="journal"; leadSubSel.journal="inbox";
+  try{ closeModal(); }catch(_){}
+  renderLeadWorkspace(Number(l.id));
+}
+// The old path (logged reveal + wa.me on this device) — only from the Inbox's "Open in WhatsApp app instead"
+async function vaultWaApp(l,message,label){
+  const r=await vaultFetch(l,"phone","WhatsApp app · "+(label||"message")); if(!r) return;
   waOpen(r.value,message);
   sb.rpc("lead_log",{p_lead_id:Number(l.id),p_kind:"wa_open",p_meta:{label:label||""}}).then(()=>{});
+}
+/* ---- LEADS-02: WhatsApp inbox on the company number (Priya + client + team in one thread) ---- */
+let _inboxPoll=null;
+async function lwInbox(l,body){
+  if(_inboxPoll){ clearInterval(_inboxPoll); _inboxPoll=null; }
+  const w=canWrite();
+  const draft=(window._inboxDraft&&window._inboxDraft.lead===Number(l.id))?window._inboxDraft:null; window._inboxDraft=null;
+  const tk=l.inbox_takeover_until&&new Date(l.inbox_takeover_until)>new Date();
+  const firstN=(l.name||"the client").trim().split(/\s+/)[0];
+  body.innerHTML=`<div class="panel lwInbox" style="max-width:760px">
+    <h3>WhatsApp inbox <span class="mono" style="font-weight:400;opacity:.5;font-size:13px">· Lintel number · ${esc(l.phone_mask||"no number on file")}</span></h3>
+    <div class="s2l-hint" id="lwInboxHint" style="margin-bottom:8px">${tk?`You (or a teammate) have taken over this chat — Priya stays quiet until ${esc(psWhen(l.inbox_takeover_until))}.`:`Priya answers new messages on this chat. Your first reply from here pauses her for 48 hours.`}</div>
+    <div class="chat-msgs" id="lwInboxMsgs" style="height:420px;border:1px solid var(--line-2);border-radius:12px">Loading…</div>
+    ${w&&l.phone_mask?`<div class="chat-compose" style="border:1px solid var(--line-2);border-radius:12px;margin-top:8px">
+      <textarea id="lwInboxText" rows="2" placeholder="Message ${esc(firstN)} from the Lintel number… (Enter sends · Shift+Enter new line)">${esc(draft?draft.text:"")}</textarea>
+      <button class="cbtn" id="lwInboxSend" title="Send from the company WhatsApp number">➤</button></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;font-size:12px;color:var(--ink-soft)">
+      <button class="ghost sm" id="lwInboxTpl">Templates ▾</button>
+      <button class="ghost sm" id="lwInboxApp" title="Fetches the number as a logged reveal and opens WhatsApp on this device">Open in WhatsApp app instead</button>
+      <span id="lwInboxWin"></span>
+      ${tk?`<button class="linkbtn" id="lwInboxRelease" style="font-size:12px;margin-left:auto">Hand back to Priya</button>`:""}
+    </div>`:(l.phone_mask?"":`<div class="tl-empty" style="margin-top:8px">No phone number on file for this lead.</div>`)}
+  </div>`;
+  const paint=async()=>{
+    const host=$("#lwInboxMsgs"); if(!host) return;
+    const {data:msgs,error}=await sb.from("whatsapp_messages").select("id,direction,message,wa_message_id,created_at,sent_by,sender").eq("lead_id",l.id).order("created_at",{ascending:true}).order("id",{ascending:true}).limit(500);
+    if(error){ host.innerHTML=`<div class="tl-empty">${esc(error.message)}</div>`; return; }
+    const ids=(msgs||[]).map(m=>m.wa_message_id).filter(Boolean).slice(-100);
+    const st={};
+    if(ids.length){ const {data:sr}=await sb.from("wa_message_status").select("wamid,status,sent_at,delivered_at,read_at,failed_at,error_title").in("wamid",ids); (sr||[]).forEach(x=>st[x.wamid]=x); }
+    const lastIn=(msgs||[]).filter(m=>m.direction==="inbound").slice(-1)[0];
+    const win=$("#lwInboxWin");
+    if(win){ const open=lastIn&&(Date.now()-new Date(lastIn.created_at).getTime())<24*3600e3; win.textContent=lastIn?(open?"24-hour window open — your text goes as typed":"Window closed — the approved follow-up template goes first; your text once they reply"):"No reply from the client yet — the first message goes as the approved template"; }
+    const tick=m=>{ const x=st[m.wa_message_id]; if(!x) return ""; if(x.failed_at||x.status==="failed") return `<span title="${esc(x.error_title||"failed")}" style="color:#F0A8A0"> ⚠ not delivered</span>`; if(x.read_at||x.status==="read") return ` <span style="color:#53BDEB">✓✓</span>`; if(x.delivered_at||x.status==="delivered") return " ✓✓"; return " ✓"; };
+    const atBottom=host.scrollHeight-host.scrollTop-host.clientHeight<40;
+    host.innerHTML=(msgs||[]).map(m=>{
+      const mine=m.direction!=="inbound";
+      const who=!mine?firstN:(m.sender==="staff"?(staffNameByProfile(m.sent_by)||"Lintel"):m.sender==="template"?((staffNameByProfile(m.sent_by)||"Lintel")+" · template"):"Priya");
+      const dt=new Date(m.created_at); const when=dt.toLocaleDateString("en-IN",{day:"2-digit",month:"short"})+" "+dt.toLocaleTimeString("en-IN",{hour:"2-digit",minute:"2-digit"});
+      return `<div class="cmsg ${mine?"mine":"theirs"}"><div class="cwho">${esc(who)}</div>${esc(m.message||"").replace(/\n/g,"<br>")}<span class="cts">${when}${mine?tick(m):""}</span></div>`;
+    }).join("")||`<div class="tl-empty" style="margin:auto;max-width:420px;text-align:center">No WhatsApp messages on the Lintel number for this lead yet. Your first message goes out as the approved follow-up template; the client's reply lands here.</div>`;
+    if(atBottom||!paint._done) host.scrollTop=host.scrollHeight; paint._done=true;
+  };
+  await paint();
+  _inboxPoll=setInterval(()=>{ if(!$("#lwInboxMsgs")||activeLead!==Number(l.id)){ clearInterval(_inboxPoll); _inboxPoll=null; return; } paint(); },12000);
+  const ta=$("#lwInboxText"), send=$("#lwInboxSend");
+  const doSend=async()=>{
+    if(!ta) return; const text=(ta.value||"").trim(); if(!text) return;
+    send.disabled=true; ta.disabled=true;
+    const {data,error}=await sb.functions.invoke("lead-inbox",{body:{op:"send",lead_id:l.id,text}});
+    send.disabled=false; ta.disabled=false;
+    if(error){ toast("Could not send: "+(error.message||error),6000); return; }
+    if(!data||data.ok===false){ toast((data&&data.why)||"Could not send",8000); return; }
+    ta.value="";
+    toast(data.via==="template"?"Outside the 24-hour window — the approved follow-up template went instead; your text goes once the client replies":"Sent from the Lintel number",data.via==="template"?7000:2200);
+    if(data.takeover_until){ l.inbox_takeover_until=data.takeover_until; const h=$("#lwInboxHint"); if(h) h.textContent=`You have taken over this chat — Priya stays quiet until ${psWhen(data.takeover_until)}.`; if(!$("#lwInboxRelease")){ const row=$("#lwInboxWin")&&$("#lwInboxWin").parentElement; if(row){ const b=document.createElement("button"); b.className="linkbtn"; b.id="lwInboxRelease"; b.style.cssText="font-size:12px;margin-left:auto"; b.textContent="Hand back to Priya"; b.onclick=release; row.appendChild(b); } } }
+    paint();
+  };
+  const release=async()=>{ const {data,error}=await sb.functions.invoke("lead-inbox",{body:{op:"release",lead_id:l.id}}); if(error||!data||data.ok===false) return toast("Could not hand back: "+((error&&error.message)||(data&&data.why)||"")); l.inbox_takeover_until=null; toast("Priya will answer this chat again"); lwInbox(l,body); };
+  if(send) send.onclick=doSend;
+  if(ta){ ta.onkeydown=e=>{ if(e.key==="Enter"&&!e.shiftKey){ e.preventDefault(); doSend(); } }; if(draft) ta.focus(); }
+  const tb=$("#lwInboxTpl"); if(tb) tb.onclick=()=>{
+    const old=document.getElementById("waMenu"); if(old) old.remove();
+    const m=document.createElement("div"); m.id="waMenu"; m.className="wa-menu";
+    const tpls=waTemplates(l);
+    m.innerHTML=`<div class="wa-menu-h">Insert a template</div>`+tpls.map((t,i)=>`<button class="wa-menu-item" data-i="${i}">${esc(t[0])}</button>`).join("");
+    document.body.appendChild(m); const r=tb.getBoundingClientRect(); m.style.top=(window.scrollY+r.bottom+4)+"px"; m.style.left=Math.min(window.scrollX+r.left, window.scrollX+window.innerWidth-250)+"px";
+    m.querySelectorAll(".wa-menu-item").forEach(b=>b.onclick=e=>{ e.stopPropagation(); if(ta){ ta.value=tpls[Number(b.dataset.i)][1]; ta.focus(); } m.remove(); });
+    setTimeout(()=>document.addEventListener("click",function close(ev){ if(!m.contains(ev.target)){ m.remove(); document.removeEventListener("click",close);} }),0);
+  };
+  const ap=$("#lwInboxApp"); if(ap) ap.onclick=()=>vaultWaApp(l,(ta&&ta.value.trim())||waLeadMsg(l),"from inbox");
+  const rl=$("#lwInboxRelease"); if(rl) rl.onclick=release;
 }
 async function vaultCall(id){
   const lid=Number((id&&typeof id==="object")?id.id:id);
@@ -1774,7 +1854,7 @@ function waCustomDialog(l){
       <div class="field"><label>To</label><div>${esc(l.name||"")} · ${esc(l.phone_mask||"")}</div></div>
       <div class="field"><label>Message</label><textarea id="wa_text" rows="6" style="width:100%">${esc(waLeadMsg(l))}</textarea></div>
     </div>
-    <div class="modal-f"><button class="ghost" onclick="closeModal()">Cancel</button><button class="primary" id="wa_send">Open in WhatsApp →</button></div>`);
+    <div class="modal-f"><button class="ghost" onclick="closeModal()">Cancel</button><button class="primary" id="wa_send">Send from Inbox →</button></div>`);
   $("#wa_send").onclick=()=>{ vaultWa(l,$("#wa_text").value,"custom"); closeModal();
     logAct(l.id,"WhatsApp","WhatsApp opened · custom message"); };
 }
@@ -2689,7 +2769,7 @@ let _leadsCache=null, _leadsCacheAt=0;
 function invalidateLeadsCache(){ _leadsCache=null; }
 const LEADS_LIST_COLS="id,name,phone_mask,email_mask,source,city,locality,property_type,project_type,budget_band,bant_score,stage,expected_value,owner_id,created_at,updated_at,site_address,next_follow_up,tags,consultant_id,designer_id,pm_id,presales_id,platform,lead_created_at,first_response_at,first_call_at,first_touch_at,sla_breached,sla_due_at,sla_escalated_l1_at,sla_escalated_l2_at,touch_count,last_touch_at,next_touch_due,rnr_count,is_duplicate,nurture_status,won_at,lost_at,activity_status,status_reason,resume_at,expected_close_date,win_probability,s2l_enabled,priya_handoff_at";  // only what the board/table need (was select * = ~2.9MB / 91 cols)
 // LEADS-01: every full-row read names its columns — phone/email are not readable from the browser (column grant), so select("*") would be refused
-const LEAD_COLS="id,name,source,city,locality,property_type,budget_band,bant_score,stage,expected_value,owner_id,notes,lost_reason,created_at,updated_at,current_address,site_address,project_type,next_follow_up,tags,q_budget_status,q_authority,q_timeline,q_scope,q_possession,q_financing,q_competing,p_carpet_area,p_config,p_builder,consultant_id,designer_id,pm_id,presales_id,proposal_sent_at,advance_amount,advance_paid_at,staff_reminded_at,client_reminded_at,awaiting_reschedule,mom_nudge_at,assigned_notified_at,activity_nudge_at,meta_lead_id,campaign_name,ad_set_name,platform,lead_created_at,first_response_at,first_call_at,sla_breached,touch_count,last_touch_at,next_touch_due,is_duplicate,duplicate_of,possession_month,nurture_status,pincode,lead_status,won_at,lost_at,activity_status,status_reason,resume_at,status_set_by,status_set_at,pan,site_door_no,site_society,site_area,site_city,site_pincode,site_map_url,site_lat,site_lng,sla_due_at,first_touch_at,sla_escalated_l1_at,sla_escalated_l2_at,rnr_count,lost_note,expected_close_date,win_probability,review_blocker,last_reviewed_at,last_reviewed_by,s2l_enabled,priya_handoff_at,presales_alerted_at,sla_escalated_l3_at,phone_mask,email_mask,lost_reason_code,competitor_name";
+const LEAD_COLS="id,name,source,city,locality,property_type,budget_band,bant_score,stage,expected_value,owner_id,notes,lost_reason,created_at,updated_at,current_address,site_address,project_type,next_follow_up,tags,q_budget_status,q_authority,q_timeline,q_scope,q_possession,q_financing,q_competing,p_carpet_area,p_config,p_builder,consultant_id,designer_id,pm_id,presales_id,proposal_sent_at,advance_amount,advance_paid_at,staff_reminded_at,client_reminded_at,awaiting_reschedule,mom_nudge_at,assigned_notified_at,activity_nudge_at,meta_lead_id,campaign_name,ad_set_name,platform,lead_created_at,first_response_at,first_call_at,sla_breached,touch_count,last_touch_at,next_touch_due,is_duplicate,duplicate_of,possession_month,nurture_status,pincode,lead_status,won_at,lost_at,activity_status,status_reason,resume_at,status_set_by,status_set_at,pan,site_door_no,site_society,site_area,site_city,site_pincode,site_map_url,site_lat,site_lng,sla_due_at,first_touch_at,sla_escalated_l1_at,sla_escalated_l2_at,rnr_count,lost_note,expected_close_date,win_probability,review_blocker,last_reviewed_at,last_reviewed_by,s2l_enabled,priya_handoff_at,presales_alerted_at,sla_escalated_l3_at,phone_mask,email_mask,lost_reason_code,competitor_name,inbox_takeover_until";
 async function loadLeadsData(force){
   if(!force && _leadsCache && (Date.now()-_leadsCacheAt)<60000) return _leadsCache;
   // leads pages + projects + BOQ totals all in one round-trip (were 4 sequential)
@@ -2707,7 +2787,7 @@ async function loadLeadsData(force){
 let activeLead = null, leadTab = "overview";
 const LEAD_TABS = [["overview","Overview"],["briefing","Briefing"],["boq","BOQ & Proposal"],["meetings","Meetings & MoM"],["studio","Studio"],["journal","Activity & Notes"]];
 const LEAD_GROUPS={studio:[["presentations","Moodboard"],["vastu","Vastu"]]};
-const LEAD_SUB2GROUP={presentations:"studio",vastu:"studio",activity:"journal",notes:"journal",review:"journal"};
+const LEAD_SUB2GROUP={presentations:"studio",vastu:"studio",inbox:"journal",activity:"journal",notes:"journal",review:"journal"};
 let leadSubSel={studio:"presentations",journal:"activity"};
 
 let _staffP=null;   // de-dupes concurrent callers (boot warm-up + first screen)
@@ -3682,12 +3762,14 @@ function drawLeadTab(l){
   if(leadTab==="journal"){
     const cur=leadSubSel.journal||"activity";
     body.innerHTML=`<div class="gsub" style="margin-bottom:14px" id="lwJSub">
+        <button data-s="inbox" class="${cur==="inbox"?"on":""}">💬 Inbox</button>
         <button data-s="activity" class="${cur==="activity"?"on":""}">Activity</button>
         <button data-s="notes" class="${cur==="notes"?"on":""}">Notes</button>
         <button data-s="review" class="${cur==="review"?"on":""}">Review</button></div>
       <div id="lwJBody"></div>`;
     body.querySelectorAll("#lwJSub button").forEach(b=>b.onclick=()=>{ leadSubSel.journal=b.dataset.s; drawLeadTab(l); });
     const jb=$("#lwJBody");
+    if(cur==="inbox") return lwInbox(l,jb);
     if(cur==="notes") return lwNotes(l,jb);
     if(cur==="review") return lwReview(l,jb);
     return lwActivity(l,jb);
@@ -4367,7 +4449,7 @@ function bindLeadCommon(l){
         <div class="field"><label>To</label><div>${esc(l.name||"")} · ${esc(l.phone_mask||"")}</div></div>
         <div class="field"><label>Message</label><textarea id="wa_text" rows="6" style="width:100%">${esc(waLeadMsg(l))}</textarea></div>
       </div>
-      <div class="modal-f"><button class="ghost" onclick="closeModal()">Cancel</button><button class="primary" id="wa_send">Open in WhatsApp →</button></div>`);
+      <div class="modal-f"><button class="ghost" onclick="closeModal()">Cancel</button><button class="primary" id="wa_send">Send from Inbox →</button></div>`);
     $("#wa_send").onclick=()=>{ vaultWa(l,$("#wa_text").value,"custom"); closeModal();
       logAct(l.id,"WhatsApp","WhatsApp opened · custom message"); };
   };
@@ -13141,6 +13223,12 @@ function $$(s){ return Array.from(document.querySelectorAll(s)); }
    as an instruction ("do X to get Y"), not a changelog line. */
 const WN_KEY="lsa_seen_build";
 const WHATS_NEW=[
+  {build:"b119",date:"1 Dec 2026",title:"Lead inbox — WhatsApp clients from the Lintel number, inside the OS",points:[
+    "Open a lead → <b>Activity & Notes → 💬 Inbox</b>: the WhatsApp thread on the Lintel number — Priya, the client and your team in one place. Type and press <b>Enter</b> to reply from the company number; ticks show sent / delivered / read.",
+    "Every <b>WhatsApp</b> button on a lead (card, presales view, templates, advance request) now opens this Inbox with the message drafted, instead of your personal WhatsApp. Your first reply pauses Priya on that chat for 48 hours — press <b>Hand back to Priya</b> when you are done.",
+    "WhatsApp only allows free text within 24 hours of the client's last message. Outside that window the OS sends the approved <b>lintel_followup</b> template (Hi {name}, this is {you} from Lintel…) and tells you; your text goes once they reply.",
+    "Need it on your phone anyway? <b>Open in WhatsApp app instead</b> in the Inbox fetches the number as a logged reveal, as before.",
+  ]},
   {build:"b116",date:"1 Dec 2026",title:"Lead vault — client numbers stay inside Lintel OS",points:[
     "Client phone numbers and emails are now masked everywhere (<b>+91 ••••• ••567</b>). Tap <b>WhatsApp</b> or <b>Call</b> on a lead and the OS fetches the number for that one action — nothing to copy, and each tap is logged with your name.",
     "Need to see the number? Press <b>Reveal</b> next to it on the lead's Contact panel, give a one-line reason, and it shows for 90 seconds. Reveals are limited per day and listed on the founder dashboard.",
@@ -15296,7 +15384,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b118 · 1 Dec 2026";
+const APP_BUILD = "b119 · 1 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
