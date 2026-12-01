@@ -15428,7 +15428,7 @@ function gSiteBoqDoc(p){
   </style>
     <div class="hd">
       <div class="lf"><img src="${LSA_MONO}" alt=""><div><div class="nm1">LINTEL SPACE ATELIER</div><div class="nm2">Site Work Schedule</div></div></div>
-      <div class="rt"><div class="t">SITE BOQ</div><div class="s">Prices removed</div></div>
+      <div class="rt"><div class="t">SITE BOQ</div></div>
     </div>
     <div class="meta">
       <div><div class="k">Project</div><div class="vv">${esc(title)}${(code&&!titleHasCode)?` · ${esc(code)}`:''}</div></div>
@@ -15438,7 +15438,7 @@ function gSiteBoqDoc(p){
       <div><div class="k">Issued</div><div class="vv">${esc(today)}</div></div>
     </div>
     <div class="wrap">${sections}</div>
-    <div class="ft"><span>Lintel Space Atelier India Pvt Ltd · Site work schedule</span><span>Generated ${esc(today)} · pricing withheld</span></div>
+    <div class="ft"><span>Lintel Space Atelier India Pvt Ltd · Site work schedule</span><span>Generated ${esc(today)}</span></div>
   </div>`;
 }
 /* Build the price-free Site BOQ PDF blob (shared by Download + WhatsApp). */
@@ -15806,7 +15806,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b125 · 1 Dec 2026";
+const APP_BUILD = "b126 · 1 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
