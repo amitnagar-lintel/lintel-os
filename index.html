@@ -11859,6 +11859,7 @@ function gRender(p, body){
       ${!ro&&!L.locked&&!G.partnerBoq&&!gNeedsApproval()?`<button class="ghost" id="gFinal" title="Freeze this BOQ exactly as shared — then raise a new option for a different finish">🔒 Finalise &amp; lock</button>`:''}
       ${(canWrite()||G.partnerBoq)&&L.locked?`<button class="ghost" id="gRevise" title="Copy this BOQ into a new, unlocked version — quote a different finish or a change-order while this one stays frozen">＋ New option</button>`:''}
       <button class="ghost" id="gCsv">Export CSV</button>
+      ${canWrite()?`<button class="ghost" id="gSiteBoq" title="Download the BOQ for the PM / site team as a PDF with all prices, discounts and totals removed — scope, quantities and specs only">📋 Site BOQ (no prices)</button>`:''}
       ${canWrite()?`<button class="ghost" id="gRfq" title="Request vendor quotations — download this BOQ unpriced, import filled quotes to compare">📨 RFQ</button>`:''}
       ${G.partnerBoq?'':`<button class="ghost" id="gPdf" title="Download the client quotation as a PDF file">⬇ Download PDF</button>`}
       <button class="ghost" id="gChat" title="Share this quotation PDF with the team chat">💬 Send to chat</button>
@@ -11882,6 +11883,7 @@ function gRender(p, body){
   if($("#gBackList")) $("#gBackList").onclick=()=>{ if(G.dirty&&G.boqId)gSave(p,true); gStopAutosave(); G.boqView="list"; pwBoq(p,body); };
   if($("#gVerPick")) $("#gVerPick").onchange=e=>{ G.openVersionId=e.target.value; gStopAutosave(); G.projectId?pwBoq(p,body):leadBoqGenerator(p,body); };
   if($("#gCsv")) $("#gCsv").onclick=gExportCSV;
+  if($("#gSiteBoq")) $("#gSiteBoq").onclick=()=>gSiteBoqPdf(p);
   if($("#gRfq")) $("#gRfq").onclick=()=>gRfqModal(p);
   if($("#gPdf")) $("#gPdf").onclick=()=>gDownloadPdf(p);
   if($("#gChat")) $("#gChat").onclick=()=>gSendToChat(p);
@@ -15342,6 +15344,130 @@ function gExportCSV(){
   a.download='Lintel_BOQ_'+((G.ver?.client_name)||'Client').replace(/\s/g,'_')+'.csv'; a.click();
 }
 
+/* ===== SITE BOQ (no prices) =================================================
+   A price-free BOQ PDF for the PM / site team: every non-price column (room,
+   category, item, description, W×H, unit, qty, scope) is kept; rate, amount,
+   discount, margin and all totals are removed. Grouped by section → listed in
+   the BOQ's own order. Internal work document — NOT gated by LQS (it carries
+   no pricing, so there is nothing to approve before the site team sees it). */
+function gSiteBoqDoc(p){
+  const v=G.ver||{}, rows=G.rows||[];
+  if(!rows.length) return null;
+  const title=v.project_name||(p&&p.name)||v.client_name||"Project";
+  const client=v.client_name||(p&&p.client_name)||"";
+  const code=(p&&p.code)||"";
+  const ver=v.version_label||("v"+(v.version||1));
+  const today=new Date().toLocaleDateString("en-IN",{day:"2-digit",month:"short",year:"numeric"});
+  const scopeCell=s=> s==='excluded'?'<span class="tg ex">Excluded</span>'
+                    : s==='optional'?'<span class="tg op">Optional</span>'
+                    : '<span class="tg in">Included</span>';
+  let sections="", grand=0;
+  gActiveStreams().forEach(st=>{
+    const srows=rows.filter(r=>rowStream(r)===st);
+    if(!srows.length) return;
+    const label=STREAM_LABEL[st]||st;
+    let body="", n=0;
+    srows.forEach(r=>{
+      n++; grand++;
+      const dim=(r.w||r.h)?`${r.w||''}${r.h?' × '+r.h:''}`:'—';
+      body+=`<tr class="${gScope(r)!=='included'?'nx':''}">
+        <td class="nm">${n}</td>
+        <td>${esc(r.room||'—')}</td>
+        <td>${esc(r.cat||'')}</td>
+        <td><div class="it">${esc(r.item||'')}</div>${r.remarks?`<div class="rm">${esc(r.remarks)}</div>`:''}</td>
+        <td class="nm">${esc(dim)}</td>
+        <td class="ct">${esc(r.unit||'')}</td>
+        <td class="nm qt">${r.qty||''}</td>
+        <td class="ct">${scopeCell(gScope(r))}</td>
+      </tr>`;
+    });
+    sections+=`<section class="sec"><h2>${esc(label)}<span class="cnt">${n} item${n!==1?'s':''}</span></h2>
+      <table><thead><tr>
+        <th class="nm">#</th><th>Room / Space</th><th>Category</th><th>Item / Work</th>
+        <th class="nm">W × H</th><th class="ct">Unit</th><th class="nm">Qty</th><th class="ct">Scope</th>
+      </tr></thead><tbody>${body}</tbody></table></section>`;
+  });
+  return `<div id="siteboq-doc"><style>
+    #siteboq-doc{font-family:'Inter',-apple-system,Segoe UI,Roboto,sans-serif;color:#1c1c24;background:#fff;width:100%;font-size:11px;line-height:1.4}
+    #siteboq-doc *{box-sizing:border-box}
+    #siteboq-doc .hd{background:#0D0D27;color:#F7F4EE;padding:20px 22px;display:flex;align-items:center;justify-content:space-between;border-bottom:3px solid #C9A24B}
+    #siteboq-doc .hd .lf{display:flex;align-items:center;gap:14px}
+    #siteboq-doc .hd img{height:40px;width:auto;filter:brightness(0) invert(1)}
+    #siteboq-doc .hd .nm1{font-size:15px;font-weight:700;letter-spacing:.5px}
+    #siteboq-doc .hd .nm2{font-size:9px;letter-spacing:2.5px;text-transform:uppercase;color:#C9A24B;margin-top:2px}
+    #siteboq-doc .hd .rt{text-align:right}
+    #siteboq-doc .hd .rt .t{font-size:13px;font-weight:700;letter-spacing:1px}
+    #siteboq-doc .hd .rt .s{font-size:9px;letter-spacing:1.5px;text-transform:uppercase;color:#C9A24B;margin-top:3px}
+    #siteboq-doc .meta{display:flex;flex-wrap:wrap;gap:0;background:#F7F4EE;border-bottom:1px solid #e4e0d8}
+    #siteboq-doc .meta div{padding:9px 22px;border-right:1px solid #e4e0d8}
+    #siteboq-doc .meta .k{font-size:8px;letter-spacing:1.2px;text-transform:uppercase;color:#8a8577}
+    #siteboq-doc .meta .vv{font-size:12px;font-weight:600;color:#0D0D27;margin-top:2px}
+    #siteboq-doc .note{background:#FBF3DF;border-left:3px solid #C9A24B;color:#6b5a2a;font-size:10px;padding:8px 22px;font-weight:500}
+    #siteboq-doc .wrap{padding:16px 22px 0}
+    #siteboq-doc .sec{margin-bottom:16px;page-break-inside:auto}
+    #siteboq-doc .sec h2{font-size:12px;font-weight:700;color:#0D0D27;margin:0 0 6px;padding-bottom:5px;border-bottom:2px solid #0D0D27;display:flex;justify-content:space-between;align-items:baseline;text-transform:uppercase;letter-spacing:.5px}
+    #siteboq-doc .sec h2 .cnt{font-size:9px;font-weight:600;color:#8a8577;letter-spacing:1px}
+    #siteboq-doc table{width:100%;border-collapse:collapse}
+    #siteboq-doc thead{display:table-header-group}
+    #siteboq-doc th{background:#f1ede4;color:#5a5648;font-size:8.5px;letter-spacing:.6px;text-transform:uppercase;text-align:left;padding:6px 8px;border-bottom:1px solid #d8d2c4}
+    #siteboq-doc td{padding:6px 8px;border-bottom:1px solid #eee7da;vertical-align:top}
+    #siteboq-doc tr,td,th{page-break-inside:avoid}
+    #siteboq-doc .nm{text-align:right;white-space:nowrap}
+    #siteboq-doc .ct{text-align:center;white-space:nowrap}
+    #siteboq-doc .qt{font-weight:700;color:#0D0D27}
+    #siteboq-doc .it{font-weight:600;color:#1c1c24}
+    #siteboq-doc .rm{color:#7a7566;font-size:9.5px;margin-top:2px}
+    #siteboq-doc tr.nx td{background:#faf8f3;color:#9a9484}
+    #siteboq-doc .tg{font-size:8px;font-weight:700;letter-spacing:.5px;padding:2px 6px;border-radius:3px;text-transform:uppercase}
+    #siteboq-doc .tg.in{background:#e7f1e9;color:#2f6b3e}
+    #siteboq-doc .tg.ex{background:#f3e4e4;color:#9a3b3b}
+    #siteboq-doc .tg.op{background:#efe9d9;color:#7a6a3a}
+    #siteboq-doc .ft{padding:12px 22px 18px;color:#8a8577;font-size:9px;border-top:1px solid #e4e0d8;margin-top:6px;display:flex;justify-content:space-between}
+  </style>
+    <div class="hd">
+      <div class="lf"><img src="${LSA_MONO}" alt=""><div><div class="nm1">LINTEL SPACE ATELIER</div><div class="nm2">Site Work Schedule</div></div></div>
+      <div class="rt"><div class="t">SITE BOQ</div><div class="s">Prices removed</div></div>
+    </div>
+    <div class="meta">
+      <div><div class="k">Project</div><div class="vv">${esc(title)}${code?` · ${esc(code)}`:''}</div></div>
+      ${client?`<div><div class="k">Client</div><div class="vv">${esc(client)}</div></div>`:''}
+      <div><div class="k">BOQ version</div><div class="vv">${esc(ver)}${v.locked_at?' · locked':''}</div></div>
+      <div><div class="k">Line items</div><div class="vv">${grand}</div></div>
+      <div><div class="k">Issued</div><div class="vv">${esc(today)}</div></div>
+    </div>
+    <div class="note">⚑ Internal site document — all rates, amounts, discounts and totals have been intentionally removed. Scope, quantities and specifications only.</div>
+    <div class="wrap">${sections}</div>
+    <div class="ft"><span>Lintel Space Atelier India Pvt Ltd · Site work schedule</span><span>Generated ${esc(today)} · pricing withheld</span></div>
+  </div>`;
+}
+async function gSiteBoqPdf(p){
+  if(!G.rows||!G.rows.length) return toast("No items to export");
+  const doc=gSiteBoqDoc(p);
+  if(!doc) return toast("No items to export");
+  const host=document.createElement("div");
+  host.style.cssText="position:fixed;left:-10000px;top:0;width:820px;background:#fff;z-index:-1";
+  host.innerHTML=doc;
+  try{
+    toast("Building site BOQ…");
+    await gLoadLib(GPDF_LIB);
+    document.body.appendChild(host);
+    const blob=await window.html2pdf().from(host.firstElementChild||host).set({
+      margin:[8,8,10,8],
+      image:{type:"jpeg",quality:0.95},
+      html2canvas:{scale:2,useCORS:true,backgroundColor:"#ffffff",windowWidth:900},
+      jsPDF:{unit:"mm",format:"a4",orientation:"portrait"},
+      pagebreak:{mode:["css","avoid-all"]}
+    }).outputPdf("blob");
+    const v=G.ver||{};
+    const fname=("Lintel-SiteBOQ-"+((v.project_name||(p&&p.name)||v.client_name||"project"))+"-"+(v.version_label||("v"+(v.version||1))))
+                .replace(/[^\w.-]+/g,"-").replace(/-+/g,"-")+".pdf";
+    const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=fname; a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+    toast("Site BOQ downloaded — prices removed");
+  }catch(e){ toast("Could not build the site BOQ: "+(e.message||e)); }
+  finally{ host.remove(); }
+}
+
 /* =====================================================================
    CALL REMINDERS — "⏰ Remind me to call" with in-app alarm + sound.
    remind_at = call time; the alarm fires alarm_lead_min minutes earlier.
@@ -15633,7 +15759,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b122 · 1 Dec 2026";
+const APP_BUILD = "b123 · 1 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
