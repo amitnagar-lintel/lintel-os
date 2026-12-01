@@ -1373,12 +1373,11 @@ function renderSlaQueue(rows){
     const over=ms<=0, queued=ms>60*60000;
     const cls=over?"s2l-red":queued?"s2l-queued":ms<=10*60000?"s2l-amber":"s2l-green";
     const lab=over?`${s2lFmtMins(-ms/60000)} overdue`:queued?`Morning queue · by ${due.toLocaleTimeString("en-IN",{hour:"2-digit",minute:"2-digit"})}`:`Call due ${s2lFmtMs(ms)}`;
-    const tel=(r.phone||"").replace(/[^\d+]/g,"");
     return `<div class="s2l-call" data-open="${r.id}">
       <span class="s2l-chip ${cls}" ${(!over&&!queued)?`data-s2l-sla data-deadline="${due.getTime()}"`:""} style="${over?"animation:none":""}">⏱ ${lab}</span>
       <div class="s2l-call-main"><div class="s2l-call-nm">${esc(r.name||"—")}${r.l2?' <span class="s2l-chip s2l-red" style="animation:none;padding:1px 6px;font-size:10px">escalated to Amit</span>':r.l1?' <span class="s2l-chip s2l-amber" style="padding:1px 6px;font-size:10px">escalated</span>':""}</div>
         <div class="s2l-call-sub">${[esc(r.locality||""),r.budget_band?esc(fmtBand(r.budget_band)):"",r.source?esc(r.source):"",r.consultant_id?esc(staffName(r.consultant_id)):'<b style="color:#B4453A">unassigned</b>',"arrived "+new Date(r.lead_created_at).toLocaleString("en-IN",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})].filter(Boolean).join(" · ")}</div></div>
-      ${tel?`<a class="s2l-call-btn" href="tel:${esc(tel)}" onclick="event.stopPropagation()">${icn("phone")} Call</a>`:""}
+      <button class="s2l-call-btn" onclick="event.stopPropagation();vaultCall(${r.id})">${icn("phone")} Call</button>
       <button class="s2l-call-btn log" data-logcall="${r.id}">Log</button>
     </div>`;
   };
@@ -1391,7 +1390,7 @@ function renderSlaQueue(rows){
   </div>`;
   const tog=$("#slaToggle"); if(tog) tog.onclick=()=>{ _slaShowAll=!_slaShowAll; renderSlaQueue(rows); };
   host.querySelectorAll("[data-open]").forEach(el=>el.onclick=()=>{ gotoTab("leads"); setTimeout(()=>openLead(Number(el.dataset.open)),40); });
-  host.querySelectorAll("[data-logcall]").forEach(b=>b.onclick=async(e)=>{ e.stopPropagation(); const {data:l}=await sb.from("leads").select("*").eq("id",Number(b.dataset.logcall)).single(); if(l) s2lLogCall(l); });
+  host.querySelectorAll("[data-logcall]").forEach(b=>b.onclick=async(e)=>{ e.stopPropagation(); const {data:l}=await sb.from("leads").select(LEAD_COLS).eq("id",Number(b.dataset.logcall)).single(); if(l) s2lLogCall(l); });
   s2lStartTicker();
 }
 /* SLA-01: meetings whose time has passed with no outcome — must be closed out (Held / No-show / Rescheduled). */
@@ -1446,12 +1445,11 @@ function s2lRenderTodayCalls(calls){
   const PRIO={1:["SLA breach","#a4503e"],2:["Awaiting 1st call","#c0692d"],3:["Cadence call due","#B98A42"],4:["Possession hot","#5b86b3"]};
   const rowHtml=c=>{
     const [plabel,pc]=PRIO[c.prio]||["Call","#7c8da0"];
-    const tel=(c.phone||"").replace(/[^\d+]/g,"");
     return `<div class="s2l-call" data-open="${c.id}">
       <span class="s2l-call-p" style="--c:${pc}">${plabel}</span>
       <div class="s2l-call-main"><div class="s2l-call-nm">${esc(c.name||"—")}</div>
         <div class="s2l-call-sub">${esc(c.locality||"")}${c.budget_band?" · "+esc(fmtBand(c.budget_band)):""}</div></div>
-      ${tel?`<a class="s2l-call-btn" href="tel:${esc(tel)}" onclick="event.stopPropagation()">${icn("phone")} Call</a>`:""}
+      <button class="s2l-call-btn" onclick="event.stopPropagation();vaultCall(${c.id})">${icn("phone")} Call</button>
       <button class="s2l-call-btn log" data-logcall="${c.id}">Log</button>
     </div>`;
   };
@@ -1465,7 +1463,7 @@ function s2lRenderTodayCalls(calls){
   host.querySelectorAll("[data-open]").forEach(el=>el.onclick=()=>{ gotoTab("leads"); setTimeout(()=>openLead(Number(el.dataset.open)),40); });
   host.querySelectorAll("[data-logcall]").forEach(b=>b.onclick=async(e)=>{
     e.stopPropagation();
-    const {data:l}=await sb.from("leads").select("*").eq("id",Number(b.dataset.logcall)).single();
+    const {data:l}=await sb.from("leads").select(LEAD_COLS).eq("id",Number(b.dataset.logcall)).single();
     if(l) s2lLogCall(l);
   });
 }
@@ -1641,6 +1639,85 @@ function waOpen(phone,message){
   const url="https://wa.me/"+n+(message?("?text="+encodeURIComponent(message)):"");
   window.open(url,"_blank");
 }
+/* ===== LEADS-01 · Lead Vault: client numbers live in the database, every look is logged ===== */
+function lostCode(reason){ return ({budget_too_high:"budget",competitor:"chose_other_studio",local_contractor:"diy_contractor",possession_delay:"timeline",unresponsive:"unreachable",timeline_mismatch:"timeline",scope_too_small:"not_interested",location:"other",not_a_fit:"other"})[reason]||"other"; }
+async function vaultFetch(l,field,reason){
+  const id=(l&&typeof l==="object")?l.id:l;
+  const {data,error}=await sb.rpc("lead_reveal",{p_lead_id:Number(id),p_reason:reason||"",p_field:field||"phone"});
+  if(error){ toast(error.message); return null; }
+  if(!data||data.ok===false){ toast((data&&data.why)||"Not allowed",5000); return null; }
+  return data;
+}
+// WhatsApp a lead: the number is fetched for this one send and never shown
+async function vaultWa(l,message,label){
+  const r=await vaultFetch(l,"phone","WhatsApp · "+(label||"message")); if(!r) return;
+  waOpen(r.value,message);
+  sb.rpc("lead_log",{p_lead_id:Number(l.id),p_kind:"wa_open",p_meta:{label:label||""}}).then(()=>{});
+}
+async function vaultCall(id){
+  const lid=Number((id&&typeof id==="object")?id.id:id);
+  const r=await vaultFetch(lid,"phone","Call"); if(!r) return;
+  const d=String(r.value||"").replace(/[^\d+]/g,""); if(!d) return toast("No valid phone number");
+  sb.rpc("lead_log",{p_lead_id:lid,p_kind:"call"}).then(()=>{});
+  location.href="tel:"+d;
+}
+async function vaultEmail(l,subject,body){
+  const r=await vaultFetch(l,"email","Email · "+(subject||"")); if(!r||!r.value) return;
+  location.href=`mailto:${encodeURIComponent(r.value)}?subject=${encodeURIComponent(subject||"")}&body=${encodeURIComponent(body||"")}`;
+}
+// Reveal: typed reason, shown for a short while, logged with your name
+function vaultReveal(l,field){
+  field=field||"phone";
+  openModal(`<div class="modal-h">Reveal ${field} · ${esc(l.name||"")}</div>
+    <div class="modal-b">
+      <div class="s2l-hint" style="margin-bottom:10px">Client contact details stay inside Lintel OS. This reveal is logged with your name and the reason, and hides again after ${window._vaultTtl||90} seconds.</div>
+      <div class="field"><label>Why do you need it?</label><input id="vr_reason" placeholder="e.g. site visit tomorrow, client asked for a call back"></div>
+      <div id="vr_out"></div>
+    </div>
+    <div class="modal-f"><button class="ghost" onclick="closeModal()">Close</button><button class="primary" id="vr_go">Reveal</button></div>`);
+  $("#vr_go").onclick=async()=>{
+    const reason=$("#vr_reason").value.trim(); if(reason.length<4) return toast("Give a short reason — it is logged");
+    const r=await vaultFetch(l,field,reason); if(!r) return;
+    window._vaultTtl=r.ttl_sec||90;
+    const out=$("#vr_out"); if(!out) return;
+    let left=r.ttl_sec||90;
+    out.innerHTML=`<div class="banner" style="margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><b id="vr_val" style="font-size:18px;letter-spacing:.02em">${esc(r.value||"—")}</b><button class="ghost sm" id="vr_copy">Copy</button><span id="vr_left" style="color:var(--ink-soft);font-size:12px">${left}s</span></div><div style="font-size:11px;color:var(--ink-soft);margin-top:6px">${r.today} of ${r.cap} reveals used today</div>`;
+    $("#vr_go").disabled=true;
+    $("#vr_copy").onclick=()=>{ if(navigator.clipboard) navigator.clipboard.writeText(r.value||""); toast("Copied"); };
+    const t=setInterval(()=>{ left--; const sp=$("#vr_left"); if(!sp){ clearInterval(t); return; } if(left<=0){ clearInterval(t); const v=$("#vr_val"); if(v) v.textContent="••••• hidden"; sp.textContent=""; } else sp.textContent=left+"s"; },1000);
+  };
+}
+// Admin: let one person see one lead's contact for a few hours
+async function vaultGrantModal(l){
+  if(!isAdminLevel()) return;
+  if(!Object.keys(PROFILE_NAMES).length) await loadProfileNames();
+  const opts=Object.keys(PROFILE_NAMES).filter(id=>["admin","sales_head","presales","design_consultant","interior_designer"].includes(PROFILE_ROLES[id])).sort((a,b)=>String(PROFILE_NAMES[a]).localeCompare(String(PROFILE_NAMES[b]))).map(id=>`<option value="${id}">${esc(PROFILE_NAMES[id])}</option>`).join("");
+  openModal(`<div class="modal-h">Grant a reveal · ${esc(l.name||"")}</div>
+    <div class="modal-b">
+      <div class="field"><label>Who</label><select id="vg_who" class="lf-sel" style="width:100%">${opts}</select></div>
+      <div class="grid2"><div class="field"><label>For how long</label><select id="vg_h" class="lf-sel"><option value="4">4 hours</option><option value="24" selected>24 hours</option><option value="72">3 days</option></select></div>
+      <div class="field"><label>Reason</label><input id="vg_why" placeholder="e.g. covering Maleen's leave"></div></div>
+    </div>
+    <div class="modal-f"><button class="ghost" onclick="closeModal()">Cancel</button><button class="primary" id="vg_go">Grant</button></div>`);
+  $("#vg_go").onclick=async()=>{
+    const {error}=await sb.rpc("lead_grant_reveal",{p_lead_id:l.id,p_grantee:$("#vg_who").value,p_hours:Number($("#vg_h").value),p_reason:$("#vg_why").value.trim()||null});
+    if(error) return toast(error.message);
+    closeModal(); toast("Reveal granted — logged");
+  };
+}
+// Founder dashboard: who looked at what in the last 7 days
+async function renderLeadVaultCard(){
+  const host=$("#dashVaultBody"); if(!host||!isAdminLevel()) return;
+  if(!Object.keys(PROFILE_NAMES).length) await loadProfileNames();
+  const since=new Date(Date.now()-7*86400000).toISOString();
+  const {data,error}=await sb.from("lead_access_log").select("actor,kind,lead_id,created_at").gte("created_at",since).order("created_at",{ascending:false}).limit(3000);
+  if(error){ host.innerHTML=`<div class="empty">${esc(error.message)}</div>`; return; }
+  const by={};
+  (data||[]).forEach(r=>{ const k=r.actor||"?"; const o=by[k]=by[k]||{reveals:0,opens:0,touches:0,denied:0,last:null,leads:new Set()}; if(/^reveal_/.test(r.kind)) o.reveals++; else if(r.kind==="open") o.opens++; else if(r.kind==="denied") o.denied++; else o.touches++; if(r.lead_id) o.leads.add(r.lead_id); if(!o.last) o.last=r.created_at; });
+  const rows=Object.entries(by).sort((a,b)=>b[1].reveals-a[1].reveals);
+  if(!rows.length){ host.innerHTML=`<div class="empty" style="padding:14px">No lead opens or reveals logged in the last 7 days.</div>`; return; }
+  host.innerHTML=`<div class="ltbl-scroll"><table class="lead-table"><thead><tr><th>Person</th><th>Leads touched</th><th>Reveals</th><th>WA / calls</th><th>Opens</th><th>Denied</th><th>Last</th></tr></thead><tbody>${rows.map(([uid,o])=>`<tr><td>${esc(staffNameByProfile(uid)||"—")}</td><td>${o.leads.size}</td><td${o.reveals>=20?' style="color:#B4453A;font-weight:600"':''}>${o.reveals}</td><td>${o.touches}</td><td>${o.opens}</td><td${o.denied?' style="color:#B4453A"':''}>${o.denied}</td><td class="ltd-sub">${esc(psWhen(o.last))}</td></tr>`).join("")}</tbody></table></div>`;
+}
 // log to a lead's activity timeline (writers only); surface failures so nothing silently drops
 function logAct(leadId,type,text){
   if(!canWrite()) return;
@@ -1683,7 +1760,7 @@ function waMenu(l, anchorEl){
     e.stopPropagation();
     const i=b.dataset.i;
     if(i==="edit"){ m.remove(); waCustomDialog(l); return; }
-    waOpen(l.phone, tpls[Number(i)][1]);
+    vaultWa(l, tpls[Number(i)][1], tpls[Number(i)][0]);
     logAct(l.id,"WhatsApp","WhatsApp opened · "+tpls[Number(i)][0]);
     m.remove();
   });
@@ -1694,11 +1771,11 @@ function waCustomDialog(l){
   openModal(`
     <div class="modal-h">WhatsApp ${esc(l.name||"")}</div>
     <div class="modal-b">
-      <div class="field"><label>To</label><div>${esc(l.name||"")} · +${waNumber(l.phone)}</div></div>
+      <div class="field"><label>To</label><div>${esc(l.name||"")} · ${esc(l.phone_mask||"")}</div></div>
       <div class="field"><label>Message</label><textarea id="wa_text" rows="6" style="width:100%">${esc(waLeadMsg(l))}</textarea></div>
     </div>
     <div class="modal-f"><button class="ghost" onclick="closeModal()">Cancel</button><button class="primary" id="wa_send">Open in WhatsApp →</button></div>`);
-  $("#wa_send").onclick=()=>{ waOpen(l.phone,$("#wa_text").value); closeModal();
+  $("#wa_send").onclick=()=>{ vaultWa(l,$("#wa_text").value,"custom"); closeModal();
     logAct(l.id,"WhatsApp","WhatsApp opened · custom message"); };
 }
 function closeModal(){$("#scrim").classList.remove("open");$("#scrim").innerHTML="";}
@@ -1762,7 +1839,7 @@ async function renderClientReplies(hostSel){
   if(crShowAll===null) crShowAll=isAdminLevel();
   const mine=myStaffId();
   const {data,error}=await sb.from("lead_activities")
-    .select("id,lead_id,text,created_at,action_owner_id,leads(name,phone,stage,source,platform,campaign_name)")
+    .select("id,lead_id,text,created_at,action_owner_id,leads(name,phone_mask,stage,source,platform,campaign_name)")
     .eq("needs_action",true).is("acked_at",null)
     .order("created_at",{ascending:false}).limit(30);
   // Before CLIENTREPLY-01 is applied the columns don't exist — degrade to nothing.
@@ -2047,6 +2124,10 @@ async function renderDashboard(){
       <div class="sec-label">Cash &amp; payables <span style="font-weight:400;color:var(--ink-soft);font-size:12px">— money in vs out by month, and what vendors are owed</span></div>
       <div id="dashCashBody">${skel(2,120)}</div>
     </section>`:""}
+    ${isAdminLevel()?`<section class="pw-card" id="dashVault" style="margin-bottom:14px">
+      <div class="sec-label">Lead vault <span style="font-weight:400;color:var(--ink-soft);font-size:12px">— client numbers stay in the OS; every reveal, WhatsApp and call is logged (last 7 days)</span></div>
+      <div id="dashVaultBody">${skel(1,60)}</div>
+    </section>`:""}
     ${isAdminLevel()?`<section class="pw-card" id="dashRadar" style="margin-bottom:14px">
       <div class="sec-label">Production radar <span style="font-weight:400;color:var(--ink-soft);font-size:12px">— every active project's Scope Matrix: lines late, to order this week, no vendor</span></div>
       <div id="dashRadarBody">${skel(2,120)}</div>
@@ -2076,7 +2157,7 @@ async function renderDashboard(){
   });
   const [{data:stats,error:sErr},{data:leads,error},{data:s2l},{data:calls},{data:slaQ},{data:toClose},{data:score},{data:card}]=await Promise.all([
     sb.rpc("dashboard_stats"),
-    sb.from("leads").select("*").order("updated_at",{ascending:false}).order("id",{ascending:false}).limit(8),
+    sb.from("leads").select(LEAD_COLS).order("updated_at",{ascending:false}).order("id",{ascending:false}).limit(8),
     sb.rpc("s2l_dashboard_stats"),
     sb.rpc("s2l_today_calls"),
     sb.rpc("sla_queue"),
@@ -2112,6 +2193,7 @@ async function renderDashboard(){
   if(isAdminLevel()) renderCollections();
   if(isAdminLevel()) renderCashflow();
   if(isAdminLevel()){ radarCache=null; renderProductionRadar(); }
+  if(isAdminLevel()) renderLeadVaultCard();
   if(typeof chatRefreshInbox==="function") chatRefreshInbox();
   if(myRole==="admin") renderFounderIntel();
   dashAttnSync(); setTimeout(dashAttnSync,1200); setTimeout(dashAttnSync,3500);
@@ -2178,7 +2260,7 @@ async function renderDashboard(){
           <td><div class="dl-lead"><span class="dl-av">${initials(l.name)}</span>
             <div><div class="dl-name">${esc(l.name)}</div>
               <div class="dl-sub">${esc(l.locality||l.city||"")}</div></div></div></td>
-          <td class="hide-md"><div class="dl-ph">${esc(l.phone||"\u2014")}</div><div class="dl-sub">${esc(l.email||"")}</div></td>
+          <td class="hide-md"><div class="dl-ph">${esc(l.phone_mask||"\u2014")}</div><div class="dl-sub">${esc(l.email_mask||"")}</div></td>
           <td class="hide-lg">${esc(l.project_type||l.bhk||"\u2014")}</td>
           <td class="hide-sm dl-val">${l.expected_value?fmt(l.expected_value):"\u2014"}</td>
           <td><span class="stpill" style="--c:${stageColor(l.stage)}">${esc(stageLabel(l.stage))}</span></td>
@@ -2605,7 +2687,9 @@ const leadPipelineValue=l=>{ const q=leadQuoteTotals[l.id]; return q>0?q:Number(
 // filter/search/sort then run in memory (no re-fetch per keystroke). Invalidate on writes.
 let _leadsCache=null, _leadsCacheAt=0;
 function invalidateLeadsCache(){ _leadsCache=null; }
-const LEADS_LIST_COLS="id,name,phone,email,source,city,locality,property_type,project_type,budget_band,bant_score,stage,expected_value,owner_id,created_at,updated_at,site_address,next_follow_up,tags,consultant_id,designer_id,pm_id,presales_id,platform,lead_created_at,first_response_at,first_call_at,first_touch_at,sla_breached,sla_due_at,sla_escalated_l1_at,sla_escalated_l2_at,touch_count,last_touch_at,next_touch_due,rnr_count,is_duplicate,nurture_status,won_at,lost_at,activity_status,status_reason,resume_at,expected_close_date,win_probability,s2l_enabled,priya_handoff_at";  // only what the board/table need (was select * = ~2.9MB / 91 cols)
+const LEADS_LIST_COLS="id,name,phone_mask,email_mask,source,city,locality,property_type,project_type,budget_band,bant_score,stage,expected_value,owner_id,created_at,updated_at,site_address,next_follow_up,tags,consultant_id,designer_id,pm_id,presales_id,platform,lead_created_at,first_response_at,first_call_at,first_touch_at,sla_breached,sla_due_at,sla_escalated_l1_at,sla_escalated_l2_at,touch_count,last_touch_at,next_touch_due,rnr_count,is_duplicate,nurture_status,won_at,lost_at,activity_status,status_reason,resume_at,expected_close_date,win_probability,s2l_enabled,priya_handoff_at";  // only what the board/table need (was select * = ~2.9MB / 91 cols)
+// LEADS-01: every full-row read names its columns — phone/email are not readable from the browser (column grant), so select("*") would be refused
+const LEAD_COLS="id,name,source,city,locality,property_type,budget_band,bant_score,stage,expected_value,owner_id,notes,lost_reason,created_at,updated_at,current_address,site_address,project_type,next_follow_up,tags,q_budget_status,q_authority,q_timeline,q_scope,q_possession,q_financing,q_competing,p_carpet_area,p_config,p_builder,consultant_id,designer_id,pm_id,presales_id,proposal_sent_at,advance_amount,advance_paid_at,staff_reminded_at,client_reminded_at,awaiting_reschedule,mom_nudge_at,assigned_notified_at,activity_nudge_at,meta_lead_id,campaign_name,ad_set_name,platform,lead_created_at,first_response_at,first_call_at,sla_breached,touch_count,last_touch_at,next_touch_due,is_duplicate,duplicate_of,possession_month,nurture_status,pincode,lead_status,won_at,lost_at,activity_status,status_reason,resume_at,status_set_by,status_set_at,pan,site_door_no,site_society,site_area,site_city,site_pincode,site_map_url,site_lat,site_lng,sla_due_at,first_touch_at,sla_escalated_l1_at,sla_escalated_l2_at,rnr_count,lost_note,expected_close_date,win_probability,review_blocker,last_reviewed_at,last_reviewed_by,s2l_enabled,priya_handoff_at,presales_alerted_at,sla_escalated_l3_at,phone_mask,email_mask,lost_reason_code,competitor_name";
 async function loadLeadsData(force){
   if(!force && _leadsCache && (Date.now()-_leadsCacheAt)<60000) return _leadsCache;
   // leads pages + projects + BOQ totals all in one round-trip (were 4 sequential)
@@ -2763,7 +2847,7 @@ async function drawPresalesSheet(){
   const oldest=dates[6], newest=dates[0];
   const todayI=psDateIST(new Date());
   const [{data:leads,error},{data:rem},{data:acts}]=await Promise.all([
-    sb.from("leads").select("*").not("stage","in","(won,lost)").order("created_at",{ascending:false}),
+    sb.from("leads").select(LEAD_COLS).not("stage","in","(won,lost)").order("created_at",{ascending:false}),
     sb.from("lead_daily_remarks").select("*").gte("remark_date",oldest).lte("remark_date",newest),
     sb.from("lead_activities").select("lead_id,type,text,created_at").gte("created_at",new Date(new Date(oldest+"T00:00:00").getTime()-6*3600000).toISOString()).order("created_at",{ascending:false})
   ]);
@@ -2773,7 +2857,7 @@ async function drawPresalesSheet(){
   const A={}; (acts||[]).forEach(a=>{ const d=psDateIST(new Date(a.created_at)); const m=(A[a.lead_id]=A[a.lead_id]||{}); (m[d]=m[d]||[]).push(a); });
   const f=leadFilters, q=f.search.toLowerCase();
   const rows=(leads||[]).filter(l=>{
-    if(q && !(`${l.name} ${l.phone||""} ${l.locality||""}`.toLowerCase().includes(q))) return false;
+    if(q && !(`${l.name} ${l.phone_mask||""} ${l.locality||""}`.toLowerCase().includes(q))) return false;
     if(f.channel && channelOf(l).key!==f.channel) return false;
     if(f.owner==="__none__"){ if(l.consultant_id||l.designer_id||l.pm_id) return false; }
     else if(f.owner && ![l.consultant_id,l.designer_id,l.pm_id,l.presales_id].map(String).includes(String(f.owner))) return false;
@@ -2810,7 +2894,7 @@ async function drawPresalesSheet(){
         return `<tr class="${today?'':'ps-pend'}">
           <td class="ps-lead"><div class="ltd-lead"><span class="ltd-av">${initials(l.name)}</span>
             <div><div class="ltd-name" data-psopen="${l.id}" style="cursor:pointer">${esc(l.name)}</div>
-            <div class="ltd-sub">${esc(l.phone||"")}${l.phone?` <button class="linkbtn" data-pswa="${l.id}">WA</button>`:""}</div>
+            <div class="ltd-sub">${esc(l.phone_mask||"")}${l.phone_mask?` <button class="linkbtn" data-pswa="${l.id}">WA</button> <button class="linkbtn" data-pscall="${l.id}">Call</button>`:""}</div>
             <div class="ltd-sub" style="font-size:10.5px;color:#B0AAA2">in: ${psWhen(l.created_at)}</div></div></div></td>
           <td><span class="stpill" style="--c:${stageColor(l.stage)}">${esc(stageLabel(l.stage))}</span></td>
           <td class="ltd-sub">${leadAgeDays(l)}d</td>
@@ -2830,6 +2914,7 @@ async function drawPresalesSheet(){
   const svBtn=$("#psSlide"); if(svBtn) svBtn.onclick=()=>psSlideView({rows,R,A,todayI});
   host.querySelectorAll("[data-psopen]").forEach(el=>el.onclick=()=>openLead(Number(el.dataset.psopen)));
   host.querySelectorAll("[data-pswa]").forEach(b=>b.onclick=e=>{e.stopPropagation();const l=rows.find(x=>String(x.id)===b.dataset.pswa);if(l)waMenu(l,b);});
+  host.querySelectorAll("[data-pscall]").forEach(b=>b.onclick=e=>{e.stopPropagation();vaultCall(Number(b.dataset.pscall));});
   // "cloud" note editor — a floating bubble anchored to the clicked day cell
   const closeCloud=()=>{ const c=document.getElementById("psCloud"); if(c) c.remove(); document.removeEventListener("mousedown",psCloudAway,true); };
   function psCloudAway(e){ const c=document.getElementById("psCloud"); if(c&&!c.contains(e.target)) closeCloud(); }
@@ -2917,13 +3002,14 @@ function psSlideView(S){
         ${l.next_follow_up?`<span class="ps-sv-chip">f/up ${l.next_follow_up.slice(5)}</span>`:""}
       </div>
       <div class="ps-sv-contact">
-        ${l.phone?`<a class="primary ps-sv-btn" href="tel:${esc(String(l.phone).replace(/\s/g,""))}">📞 ${esc(l.phone)}</a><button class="ghost ps-sv-btn" id="psSvWa">WhatsApp</button>`:""}
+        ${l.phone_mask?`<button class="primary ps-sv-btn" id="psSvCall">📞 ${esc(l.phone_mask)}</button><button class="ghost ps-sv-btn" id="psSvWa">WhatsApp</button>`:""}
       </div>
       ${lastNoteHtml(l)}${lastActHtml(l)}
       <textarea class="ps-cloud-t ps-sv-ta" id="psSvTa" placeholder="Today's note — Enter saves & moves to the next lead…"></textarea>
       <div class="ps-sv-row"><button class="ghost" id="psSvSkip">Skip →</button><button class="primary" id="psSvSave">Save &amp; next ⏎</button></div>
     </div>`;
     const wa=st.querySelector("#psSvWa"); if(wa) wa.onclick=()=>waMenu(l,wa);
+    const pc=st.querySelector("#psSvCall"); if(pc) pc.onclick=()=>vaultCall(l.id);
     const ta=st.querySelector("#psSvTa"); ta.focus();
     ta.onkeydown=e=>{ if(e.key==="Enter"&&!e.shiftKey){ e.preventDefault(); save(l,ta.value); } };
     st.querySelector("#psSvSave").onclick=()=>save(l,st.querySelector("#psSvTa").value);
@@ -3007,7 +3093,7 @@ async function drawLeadsTable(){
   const leads=data.leads.slice().sort((x,y)=>{ const ax=x.updated_at||"", ay=y.updated_at||""; if(ax!==ay) return ax<ay?1:-1; return (y.id||0)-(x.id||0); });
   const f=leadFilters, q=f.search.toLowerCase();
   const rows=leads.filter(l=>{
-    if(q && !(`${l.name} ${l.phone||""} ${l.email||""} ${l.locality||""} ${l.site_address||""}`.toLowerCase().includes(q))) return false;
+    if(q && !(`${l.name} ${l.phone_mask||""} ${l.email_mask||""} ${l.locality||""} ${l.site_address||""}`.toLowerCase().includes(q))) return false;
     if(f.channel && channelOf(l).key!==f.channel) return false;
     // "Unassigned" ignores presales_id — it is auto-set to Maleen on every lead now,
     // so counting it would make this filter permanently return zero rows.
@@ -3052,7 +3138,7 @@ async function drawLeadsTable(){
                 <div class="ltd-sub">${esc(l.locality||l.city||"")}${l.project_type?" · "+esc(l.project_type):""}</div>
                 ${s2lSlaChipHtml(l)?`<div style="margin-top:4px">${s2lSlaChipHtml(l)}</div>`:""}</div>
             </div></td>
-            <td class="hide-md"><div class="ltd-ph">${esc(l.phone||"—")}</div><div class="ltd-sub">${esc(l.email||"")}</div></td>
+            <td class="hide-md"><div class="ltd-ph">${esc(l.phone_mask||"—")}</div><div class="ltd-sub">${esc(l.email_mask||"")}</div></td>
             <td class="hide-lg">${esc(l.project_type||l.bhk||"—")}</td>
             <td class="hide-sm ltd-val">${leadPipelineValue(l)?fmt(leadPipelineValue(l)):"—"}</td>
             <td>${pr?`<span class="stpill" style="--c:#2E7D5B">✓ ${esc(pr.code||"Won")}</span>`:`<span class="stpill" style="--c:${stageColor(l.stage)}">${esc(stageLabel(l.stage))}</span>`}${leadAvailBadge(l)?`<div class="ltd-sub">${leadAvailBadge(l)}</div>`:""}</td>
@@ -3082,7 +3168,7 @@ async function drawBoard(){
   const leads=data.leads.slice().sort((x,y)=>{ const ax=x.next_follow_up||"\uffff", ay=y.next_follow_up||"\uffff"; if(ax!==ay) return ax<ay?-1:1; return (y.id||0)-(x.id||0); });
   const f=leadFilters, q=f.search.toLowerCase();
   const filtered=leads.filter(l=>{
-    if(q && !(`${l.name} ${l.phone||""} ${l.locality||""} ${l.site_address||""}`.toLowerCase().includes(q))) return false;
+    if(q && !(`${l.name} ${l.phone_mask||""} ${l.locality||""} ${l.site_address||""}`.toLowerCase().includes(q))) return false;
     if(f.channel && channelOf(l).key!==f.channel) return false;
     // "Unassigned" ignores presales_id — it is auto-set to Maleen on every lead now,
     // so counting it would make this filter permanently return zero rows.
@@ -3232,8 +3318,8 @@ function leadForm(lead){
     <div class="modal-b">
       <div class="field"><label>Client name</label><input id="f_name" value="${esc(l.name||"")}"></div>
       <div class="grid2">
-        <div class="field"><label>Phone</label><input id="f_phone" value="${esc(l.phone||"")}"></div>
-        <div class="field"><label>Email</label><input id="f_email" value="${esc(l.email||"")}"></div>
+        <div class="field"><label>Phone${lead?` <span style="font-weight:400;color:var(--ink-soft)">on file: ${esc(l.phone_mask||"—")} · leave blank to keep</span>`:""}</label><input id="f_phone" value="" placeholder="${lead?esc(l.phone_mask||""):"+91 98xxxxxxxx"}"></div>
+        <div class="field"><label>Email${lead?` <span style="font-weight:400;color:var(--ink-soft)">leave blank to keep</span>`:""}</label><input id="f_email" value="" placeholder="${lead?esc(l.email_mask||""):"client@email.com"}"></div>
       </div>
       <div class="grid2">
         <div class="field"><label>PAN <span style="font-weight:400;color:var(--ink-soft)">(ABCDE1234F)</span></label>${panInputHtml("f_pan", l.pan, "Required to convert to a project")}</div>
@@ -3301,6 +3387,7 @@ function leadForm(lead){
       updated_at:new Date().toISOString() };
     Object.keys(QUAL).forEach(k=>row[k]=$("#f_"+k).value||null);
     row.bant_score=bantFromQual(row);
+    if(lead){ if(!row.phone) delete row.phone; if(!row.email) delete row.email; }   // LEADS-01: blank = keep what is on file
     if(!row.name) return toast("Client name is required");
     // Lost via the edit form also needs a reason (INTEL-01). The form's values are
     // already captured in `row`, so replacing the modal here loses nothing; on
@@ -3308,11 +3395,11 @@ function leadForm(lead){
     let lostVia=null;
     if(row.stage==="lost" && (!lead || lead.stage!=="lost")){
       lostVia=await lostReasonModal(lead||row);
-      if(lostVia) row.lost_reason=lostVia.reason;
+      if(lostVia){ row.lost_reason=lostVia.reason; row.lost_reason_code=lostCode(lostVia.reason); row.competitor_name=lostVia.detail||null; }
       else { row.stage=lead?lead.stage:"new"; toast("Stage unchanged — a reason is required to mark lost"); }
     }
     // Duplicate check: same phone or email already exists elsewhere (leads + converted projects)
-    const dupe=await findDuplicateContact(row.phone,row.email,lead?lead.id:null);
+    const dupe=(row.phone||row.email)?await findDuplicateContact(row.phone,row.email,lead?lead.id:null):null;
     if(dupe){
       const proceed=await confirmDuplicateModal(dupe);
       if(!proceed) return; // user chose to stop and review the existing record
@@ -3390,12 +3477,11 @@ async function leadImportForm(){
   $("#imp_go").onclick=async()=>{
     const btn=$("#imp_go"); btn.disabled=true; btn.textContent="Importing…";
     const src=$("#imp_src").value, who=$("#imp_who").value?Number($("#imp_who").value):null, s2l=$("#imp_s2l").checked, tags=[...picked];
-    // one pass over existing contacts (leads + converted clients) instead of a query per row
-    const p10=x=>String(x||"").replace(/\D/g,"").slice(-10);
-    const [{data:L},{data:P}]=await Promise.all([sb.from("leads").select("id,name,phone"),sb.from("projects").select("id,name,client_phone")]);
-    const have=new Map();
-    (L||[]).forEach(x=>{ const k=p10(x.phone); if(k) have.set(k,"lead #"+x.id+" "+x.name); });
-    (P||[]).forEach(x=>{ const k=p10(x.client_phone); if(k) have.set(k,"client "+x.name); });
+    // LEADS-01: the duplicate pass runs in the database — the browser never sees existing numbers
+    const keys=[...new Set(parsed.rows.map(r=>r.phone).filter(Boolean))];
+    const {data:D,error:dErr}=await sb.rpc("lead_import_dupes",{p_keys:keys});
+    if(dErr){ btn.disabled=false; btn.textContent="Import"; return toast("Duplicate check failed: "+dErr.message); }
+    const have=new Map((D||[]).map(x=>[x.key,x.label]));
     const seen=new Set(), fresh=[], dup=[];
     parsed.rows.forEach(r=>{ if(have.has(r.phone)) dup.push(r.name+" → already "+have.get(r.phone)); else if(seen.has(r.phone)) dup.push(r.name+" (repeated in the list)"); else { seen.add(r.phone); fresh.push(r); } });
     const PT=/bhk|apartment|independent|builder|villa|house|flat|duplex|plot/i, NOISE=/^(mixed projects?|cp leads?|n\/?a|-+|\.)$/i;
@@ -3425,25 +3511,11 @@ async function findDuplicateContact(phone,email,excludeLeadId){
   const normPh=(phone||"").replace(/\D/g,"").slice(-10);
   const normEm=(email||"").trim().toLowerCase();
   if(!normPh && !normEm) return null;
-  // check leads
-  let q=sb.from("leads").select("id,name,phone,email,stage");
-  const {data:allLeads}=await q;
-  const leadHit=(allLeads||[]).find(x=>{
-    if(excludeLeadId && x.id===excludeLeadId) return false;
-    const xp=(x.phone||"").replace(/\D/g,"").slice(-10);
-    const xe=(x.email||"").trim().toLowerCase();
-    return (normPh && xp && xp===normPh) || (normEm && xe && xe===normEm);
-  });
-  if(leadHit) return {type:"lead",record:leadHit};
-  // check projects (converted clients)
-  const {data:allProj}=await sb.from("projects").select("id,name,code,client_phone,client_email");
-  const projHit=(allProj||[]).find(x=>{
-    const xp=(x.client_phone||"").replace(/\D/g,"").slice(-10);
-    const xe=(x.client_email||"").trim().toLowerCase();
-    return (normPh && xp && xp===normPh) || (normEm && xe && xe===normEm);
-  });
-  if(projHit) return {type:"project",record:projHit};
-  return null;
+  // LEADS-01: the match runs in the database — existing numbers never reach the browser
+  const {data,error}=await sb.rpc("lead_find_duplicate",{p_phone:normPh||null,p_email:normEm||null,p_exclude:excludeLeadId||null});
+  if(error){ console.warn("duplicate check:",error.message); return null; }
+  const hit=(data||[])[0]; if(!hit) return null;
+  return {type:hit.kind,record:{id:hit.id,name:hit.name,code:hit.code,stage:hit.stage}};
 }
 
 function confirmDuplicateModal(dupe){
@@ -3534,7 +3606,7 @@ function bantGateModal(l){
 async function saveLeadRow(row,lead){
     let res, newId;
     if(lead) res=await sb.from("leads").update(row).eq("id",lead.id);
-    else { row.owner_id=me.id; res=await sb.from("leads").insert(row).select().single(); newId=res.data&&res.data.id; }
+    else { row.owner_id=me.id; res=await sb.from("leads").insert(row).select("id").single(); newId=res.data&&res.data.id; }
     if(res.error) return toast(res.error.message);
     if(!lead && newId) await sb.from("lead_activities").insert({lead_id:newId,type:"created",text:"Lead added via "+(row.source||"—"),by_user:me.id});
     if(!lead && newId) pingNewLead(newId);   // S2L-05: Priya WhatsApps presales (Maleen) to call — the poll catches it anyway within 30 s
@@ -3543,14 +3615,14 @@ async function saveLeadRow(row,lead){
 }
 
 /* ===================== LEAD WORKSPACE (full-page, tabbed) ===================== */
-function openLead(id){ activeLead=id; leadTab="overview"; renderLeadWorkspace(id); }
+function openLead(id){ activeLead=id; leadTab="overview"; sb.rpc("lead_log",{p_lead_id:Number(id),p_kind:"open"}).then(()=>{}); renderLeadWorkspace(id); }
 function closeLead(){ activeLead=null; invalidateLeadsCache(); renderLeads(); }
 async function refreshLead(){ renderLeadWorkspace(activeLead); }
 
 async function renderLeadWorkspace(id){
   await ensureStaff();
   if(!Object.keys(PROFILE_NAMES).length) await loadProfileNames();
-  const {data:l,error}=await sb.from("leads").select("*").eq("id",id).single();
+  const {data:l,error}=await sb.from("leads").select(LEAD_COLS).eq("id",id).single();
   if(error||!l){ activeLead=null; return renderLeads(); }
   // legacy deep-links (presentations/vastu/activity/notes) land on their new group tab
   if(LEAD_SUB2GROUP[leadTab]){ if(LEAD_GROUPS[LEAD_SUB2GROUP[leadTab]]) leadSubSel[LEAD_SUB2GROUP[leadTab]]=leadTab; leadTab=LEAD_SUB2GROUP[leadTab]; }
@@ -3693,7 +3765,7 @@ async function lwMeetList(l,body,w){
   ${w?`<div class="ds-card"><h3 style="margin:0 0 12px;font-size:12px;text-transform:uppercase;letter-spacing:.6px;color:var(--brass-deep)">Schedule a client meeting</h3>
     <div class="grid2">
       <div class="field"><label>Title</label><input id="lm_title" placeholder="e.g. Requirement discussion" value="Discovery meeting"></div>
-      <div class="field"><label>Client email (guest)</label><input id="lm_email" placeholder="client@email.com" value="${esc(l.email||"")}"></div>
+      <div class="field"><label>Client email (guest)</label><input id="lm_email" placeholder="${esc(l.email_mask||"client@email.com")}" value=""></div>
     </div>
     <div class="grid2">
       <div class="field"><label>Date & time</label><input type="datetime-local" id="lm_when"></div>
@@ -3794,13 +3866,15 @@ function lwOverview(l,body){
       </div>
       <div class="panel">
         <h3>Contact</h3>
-        <div class="kv"><span class="k">Phone</span><span class="v">${esc(l.phone||"—")}</span></div>
-        <div class="kv"><span class="k">Email</span><span class="v">${esc(l.email||"—")}</span></div>
+        <div class="kv"><span class="k">Phone</span><span class="v">${esc(l.phone_mask||"—")}${l.phone_mask&&canWrite()?` <button class="linkbtn" id="lwReveal" style="font-size:12px;margin-left:6px" title="Show the number for 90 seconds — logged with your name">Reveal</button>`:""}</span></div>
+        <div class="kv"><span class="k">Email</span><span class="v">${esc(l.email_mask||"—")}${l.email_mask&&canWrite()?` <button class="linkbtn" id="lwRevealEmail" style="font-size:12px;margin-left:6px" title="Show the email for 90 seconds — logged with your name">Reveal</button>`:""}</span></div>
         <div class="kv"><span class="k">Locality</span><span class="v">${esc(l.locality||l.city||"—")}</span></div>
-        ${l.phone?`<div class="contact-row">
+        ${l.phone_mask?`<div class="contact-row">
           <button class="wa-btn" id="waLead">🟢 WhatsApp</button>
           <button class="wa-btn alt" id="waLeadEdit">Edit message</button>
+          <button class="wa-btn alt" id="lwCall">📞 Call</button>
         </div>`:""}
+        ${isAdminLevel()?`<div style="margin-top:8px"><button class="linkbtn" id="lwGrant" style="font-size:12px">Grant a reveal…</button></div>`:`<div class="s2l-hint" style="margin-top:8px">Client contact stays in the OS — WhatsApp and Call fetch it for that one action and log it.</div>`}
       </div>
       <div class="panel">
         <h3>Follow-up</h3>
@@ -3856,8 +3930,8 @@ function lwBriefing(l,body){
       <div class="panel">
         <h3>Client & site</h3>
         <div class="kv"><span class="k">Client name</span><span class="v">${esc(l.name||"—")}</span></div>
-        <div class="kv"><span class="k">Phone</span><span class="v">${esc(l.phone||"—")}</span></div>
-        <div class="kv"><span class="k">Email</span><span class="v">${esc(l.email||"—")}</span></div>
+        <div class="kv"><span class="k">Phone</span><span class="v">${esc(l.phone_mask||"—")}</span></div>
+        <div class="kv"><span class="k">Email</span><span class="v">${esc(l.email_mask||"—")}</span></div>
         <div class="kv"><span class="k">Current address</span><span class="v">${esc(l.current_address||"—")}</span></div>
         <div class="kv"><span class="k">Site address</span><span class="v">${esc(l.site_address||l.locality||"—")}</span></div>
       </div>
@@ -4238,7 +4312,7 @@ function bindLeadCommon(l){
       sd.value=l.stage;
       const lr=await lostReasonModal(l);
       if(!lr) return;
-      const {error}=await sb.from("leads").update({stage:"lost",lost_reason:lr.reason,lost_note:[lr.detail,lr.note].filter(Boolean).join(" · ")||null,updated_at:new Date().toISOString()}).eq("id",l.id);
+      const {error}=await sb.from("leads").update({stage:"lost",lost_reason:lr.reason,lost_reason_code:lostCode(lr.reason),competitor_name:lr.detail||null,lost_note:[lr.detail,lr.note].filter(Boolean).join(" · ")||null,updated_at:new Date().toISOString()}).eq("id",l.id);
       if(error) return toast(error.message.replace(/^[^:]*: /,""), 6000);
       await sb.from("lead_activities").insert({lead_id:l.id,type:"Note",text:lostReasonText(lr),by_user:me.id});
       l.stage="lost"; l.lost_reason=lr.reason; toast("Marked lost"); renderLeadWorkspace(l.id);
@@ -4277,8 +4351,12 @@ function bindLeadCommon(l){
   });
   const fd=$("#fu_date"); if(fd) fd.onchange=()=>{ if(fd.value) setFU(fd.value); };
   const wl=$("#waLead");
+  const vCall=$("#lwCall"); if(vCall) vCall.onclick=()=>vaultCall(l.id);
+  const vRev=$("#lwReveal"); if(vRev) vRev.onclick=()=>vaultReveal(l,"phone");
+  const vRevE=$("#lwRevealEmail"); if(vRevE) vRevE.onclick=()=>vaultReveal(l,"email");
+  const vGrant=$("#lwGrant"); if(vGrant) vGrant.onclick=()=>vaultGrantModal(l);
   if(wl) wl.onclick=()=>{
-    waOpen(l.phone, waLeadMsg(l));
+    vaultWa(l, waLeadMsg(l), "intro");
     logAct(l.id,"WhatsApp","WhatsApp opened · intro message");
   };
   const wle=$("#waLeadEdit");
@@ -4286,11 +4364,11 @@ function bindLeadCommon(l){
     openModal(`
       <div class="modal-h">WhatsApp message</div>
       <div class="modal-b">
-        <div class="field"><label>To</label><div>${esc(l.name||"")} · +${waNumber(l.phone)}</div></div>
+        <div class="field"><label>To</label><div>${esc(l.name||"")} · ${esc(l.phone_mask||"")}</div></div>
         <div class="field"><label>Message</label><textarea id="wa_text" rows="6" style="width:100%">${esc(waLeadMsg(l))}</textarea></div>
       </div>
       <div class="modal-f"><button class="ghost" onclick="closeModal()">Cancel</button><button class="primary" id="wa_send">Open in WhatsApp →</button></div>`);
-    $("#wa_send").onclick=()=>{ waOpen(l.phone,$("#wa_text").value); closeModal();
+    $("#wa_send").onclick=()=>{ vaultWa(l,$("#wa_text").value,"custom"); closeModal();
       logAct(l.id,"WhatsApp","WhatsApp opened · custom message"); };
   };
   const lc=$("#s2l_logcall"); if(lc) lc.onclick=()=>s2lLogCall(l);
@@ -4327,7 +4405,7 @@ async function leadBoqTotal(l){
 /* ---- workflow strip: BOQ → Proposal sent → 10% advance → Convert ---- */
 async function renderLeadBoqFlow(){
   const {l}=_leadBoqCtx; const host=$("#lboqFlow"); if(!host) return;
-  const fresh=(await sb.from("leads").select("*").eq("id",l.id).single()).data||l;
+  const fresh=(await sb.from("leads").select(LEAD_COLS).eq("id",l.id).single()).data||l;
   Object.assign(l,fresh);
   const total=await leadBoqTotal(l);
   const advance=Math.round(total*0.10);
@@ -4401,19 +4479,19 @@ function shareAdvance(l,total,advance){
     </div>
     <div class="modal-f">
       <button class="ghost" onclick="closeModal()">Close</button>
-      ${l.phone?`<button class="wa-btn" id="adv_wa">🟢 Send on WhatsApp</button>`:""}
-      ${l.email?`<button class="ghost" id="adv_email">✉️ Email</button>`:""}
+      ${l.phone_mask?`<button class="wa-btn" id="adv_wa">🟢 Send on WhatsApp</button>`:""}
+      ${l.email_mask?`<button class="ghost" id="adv_email">✉️ Email</button>`:""}
     </div>`);
   // render QR of the UPI link
   try{ new QRCode($("#adv_qr"),{text:upiLink,width:150,height:150,colorDark:"#0D0D27",colorLight:"#ffffff"}); }
   catch(e){ $("#adv_qr").innerHTML='<div style="font-size:12px;color:var(--ink-soft);width:150px">QR unavailable</div>'; }
   if($("#adv_wa")) $("#adv_wa").onclick=()=>{
-    waOpen(l.phone,msg);
+    vaultWa(l,msg,"advance request");
     logAct(l.id,"WhatsApp",`WhatsApp opened · 10% advance request · ${fmt(advance)}`);
   };
   if($("#adv_email")) $("#adv_email").onclick=()=>{
     const subj=`Advance payment to begin your project — Lintel Space Atelier`;
-    location.href=`mailto:${encodeURIComponent(l.email)}?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(msg)}`;
+    vaultEmail(l,subj,msg);
     logAct(l.id,"Email",`Email drafted · 10% advance request · ${fmt(advance)}`);
   };
 }
@@ -4433,7 +4511,8 @@ async function leadBoqGenerator(l, host){
     if(canWrite()) $("#lwNewBoq").onclick=async()=>{
       const id=await newBoqFor({lead_id:l.id,title:l.name});
       if(!id) return;
-      await sb.from("boq_versions").update({client_name:l.name,client_phone:l.phone,client_email:l.email,project_name:l.name,property:l.site_address||l.locality,quote_date:new Date().toISOString().slice(0,10)}).eq("id",id);
+      await sb.from("boq_versions").update({client_name:l.name,project_name:l.name,property:l.site_address||l.locality,quote_date:new Date().toISOString().slice(0,10)}).eq("id",id);
+      await sb.rpc("lead_contact_to_boq",{p_boq_id:id,p_lead_id:l.id});   // LEADS-01: phone/email copied in the database
       leadBoqGenerator(l,host);
     };
     return;
@@ -4510,8 +4589,8 @@ async function convertLead(l){
       <div class="banner">This creates a live project from <b>${esc(l.name||"")}</b>, carries over the BOQ${total?` (${fmt(total)})`:""}, and marks the lead won.</div>
       <div class="sec-label">Client details <span style="font-weight:400;font-size:11px;color:#A33C3C;text-transform:none;letter-spacing:0">— all required to open a project</span></div>
       <div class="grid2">
-        <div class="field"><label>Contact number</label><input id="cv_phone" value="${esc(l.phone||"")}" placeholder="required"></div>
-        <div class="field"><label>Email</label><input id="cv_email" value="${esc(l.email||"")}" placeholder="required"></div>
+        <div class="field"><label>Contact number</label><input id="cv_phone" value="" placeholder="${esc(l.phone_mask||"required")}"></div>
+        <div class="field"><label>Email</label><input id="cv_email" value="" placeholder="${esc(l.email_mask||"required")}"></div>
       </div>
       <div class="field"><label>PAN <span style="font-weight:400;color:var(--ink-soft)">(optional · ABCDE1234F)</span></label>${panInputHtml("cv_pan", l.pan, "optional")}</div>
       <div class="sec-label" style="margin-top:6px">Site address</div>
@@ -4540,6 +4619,8 @@ async function convertLead(l){
       </div>
     </div>
     <div class="modal-f"><button class="ghost" onclick="closeModal()">Cancel</button><button class="primary" id="cv_go">Create project →</button></div>`);
+  // LEADS-01: pull the contact from the vault for this hand-off (logged as a reveal; blank if not allowed)
+  (async()=>{ for(const f of ["phone","email"]){ const {data:r}=await sb.rpc("lead_reveal",{p_lead_id:l.id,p_reason:"Convert to project",p_field:f}); const el=$("#cv_"+f); if(el&&r&&r.ok&&r.value&&!el.value) el.value=r.value; } })();
   $("#cv_go").onclick=async()=>{
     // Double-click guard (Ms Anita, 22 Sep: two clicks 0.8 s apart made LSA-2026-040 AND -041)
     if(convertLead._busy) return;
@@ -4621,6 +4702,7 @@ async function convertLead(l){
       site_address:sa.site_address, site_door_no:sa.site_door_no, site_society:sa.site_society, site_area:sa.site_area,
       site_city:sa.site_city, site_pincode:sa.site_pincode, site_map_url:sa.site_map_url, site_lat:sa.site_lat, site_lng:sa.site_lng,
       updated_at:new Date().toISOString()}).eq("id",l.id);
+    sb.rpc("lead_log",{p_lead_id:l.id,p_kind:"handoff",p_meta:{project:code}}).then(()=>{});
     await sb.from("lead_activities").insert({lead_id:l.id,type:"Note",text:`Converted to project ${code} · advance ${fmt(adv)} received${designer?" · designer "+staffName(designer):""} · BOQ locked`,by_user:me.id});
     closeModal(); activeLead=null; render("projects");
     document.querySelectorAll("nav.tabs button").forEach(x=>x.classList.toggle("active",x.dataset.view==="projects"));
@@ -13037,6 +13119,13 @@ function $$(s){ return Array.from(document.querySelectorAll(s)); }
    as an instruction ("do X to get Y"), not a changelog line. */
 const WN_KEY="lsa_seen_build";
 const WHATS_NEW=[
+  {build:"b116",date:"1 Dec 2026",title:"Lead vault — client numbers stay inside Lintel OS",points:[
+    "Client phone numbers and emails are now masked everywhere (<b>+91 ••••• ••567</b>). Tap <b>WhatsApp</b> or <b>Call</b> on a lead and the OS fetches the number for that one action — nothing to copy, and each tap is logged with your name.",
+    "Need to see the number? Press <b>Reveal</b> next to it on the lead's Contact panel, give a one-line reason, and it shows for 90 seconds. Reveals are limited per day and listed on the founder dashboard.",
+    "You can WhatsApp, call or reveal the leads assigned to you (consultant, designer, PM or presales). For anyone else's lead ask Amit or the sales head — admins press <b>Grant a reveal…</b> on the lead to open it to you for 24 hours.",
+    "Editing a lead: leave Phone / Email blank to keep what is on file. Priya's hand-off messages now carry a link to the lead instead of the number — open it and work from the OS.",
+    "Admin / Sales Head: the Dashboard has a <b>Lead vault</b> card — reveals, WhatsApp/calls, opens and denied attempts per person for the last 7 days.",
+  ]},
   {build:"b107",date:"24 Oct 2026",title:"Finance hub — GST tax invoices, vendor bills & payables, cash view",points:[
     "Project → Finance now has a <b>Tax Invoices</b> tab. Press <b>+ New tax invoice</b> (or <b>Tax invoice</b> next to a milestone on Payments) to draft a GST invoice: bill-to name, GSTIN, state and place of supply, SAC lines, CGST/SGST or IGST worked out for you, amount in words. Press <b>Issue</b> to reserve the number from the company series (LSA/TI/26-27/001) — an issued invoice is final; cancel it with a reason to raise a fresh one. Proforma invoices stay on Payments for advances.",
     "Open any approved vendor PO (Finance → Procurement) and press <b>+ Add bill</b> the day the vendor's bill arrives — bill no., date, taxable, GST, TDS, optional scan. Bills above the PO total are refused (revise the PO first). When you record a payment, pick <b>Against bill</b> so the bill clears.",
@@ -14900,7 +14989,7 @@ function remFmtTime(iso){
 }
 
 function remForm(leadId){
-  sb.from("leads").select("id,name,phone").eq("id",leadId).single().then(({data:l})=>{
+  sb.from("leads").select("id,name").eq("id",leadId).single().then(({data:l})=>{
     if(!l) return toast("Lead not found");
     const d=new Date(Date.now()+60*60000); d.setSeconds(0,0);
     const pad=n=>String(n).padStart(2,"0");
@@ -14921,7 +15010,7 @@ async function remSave(l){
   const at=new Date(when);
   if(isNaN(at.getTime())||at.getTime()<Date.now()+60000) return toast("Pick a time in the future");
   const {data,error}=await sb.from("call_reminders")
-    .insert({user_id:me.id,lead_id:l.id,title,phone:l.phone||null,remind_at:at.toISOString(),alarm_lead_min:5})
+    .insert({user_id:me.id,lead_id:l.id,title,phone:null,remind_at:at.toISOString(),alarm_lead_min:5})
     .select("id").single();
   if(error) return toast("Could not save reminder: "+error.message);
   closeModal(); toast("⏰ Reminder set — "+remFmtTime(at.toISOString()));
@@ -14929,7 +15018,7 @@ async function remSave(l){
   try{
     const d=await gcalFetch("/create-reminder",{
       title:"📞 "+title, start_iso:at.toISOString(),
-      description:(l.phone?("Phone: "+l.phone+"\n"):"")+"Lead: "+(l.name||""),
+      description:"Lead: "+(l.name||"")+"\nOpen: https://os.lintelspace.com/#lead/"+l.id,
       reminder_minutes:5
     });
     if(d.event_id) await sb.from("call_reminders").update({gcal_event_id:d.event_id}).eq("id",data.id);
@@ -14986,7 +15075,7 @@ async function remTick(){
   if(now-remLastFetch>60000){
     remLastFetch=now;
     const {data}=await sb.from("call_reminders")
-      .select("id,title,phone,remind_at,alarm_lead_min,lead_id")
+      .select("id,title,remind_at,alarm_lead_min,lead_id")
       .eq("user_id",me.id).eq("status","pending")
       .gte("remind_at",new Date(now-30*60000).toISOString())
       .lte("remind_at",new Date(now+24*3600*1000).toISOString());
@@ -15008,9 +15097,9 @@ function remFire(r){
   div.innerHTML=`<div class="rem-alarm-box">
     <div class="rem-clock">⏰</div>
     <div class="rem-name">${esc(r.title)}</div>
-    <div class="rem-sub">${mins>0?("Call in "+mins+" min"):"It's time"}${r.phone?(" · "+esc(r.phone)):""}</div>
+    <div class="rem-sub">${mins>0?("Call in "+mins+" min"):"It's time"}</div>
     <div class="rem-btns">
-      ${r.phone?`<a class="rem-call" href="tel:${esc(r.phone)}">${icn("phone")} Call now</a>`:""}
+      ${r.lead_id?`<button class="rem-call" onclick="vaultCall(${r.lead_id})">${icn("phone")} Call now</button>`:""}
       <button onclick="remSnooze(${r.id})">＋5 min</button>
       <button class="rem-done" onclick="remDone(${r.id})">✓ Done</button>
     </div></div>`;
@@ -15177,7 +15266,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b115 · 26 Nov 2026";
+const APP_BUILD = "b116 · 1 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
