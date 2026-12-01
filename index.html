@@ -11859,7 +11859,7 @@ function gRender(p, body){
       ${!ro&&!L.locked&&!G.partnerBoq&&!gNeedsApproval()?`<button class="ghost" id="gFinal" title="Freeze this BOQ exactly as shared — then raise a new option for a different finish">🔒 Finalise &amp; lock</button>`:''}
       ${(canWrite()||G.partnerBoq)&&L.locked?`<button class="ghost" id="gRevise" title="Copy this BOQ into a new, unlocked version — quote a different finish or a change-order while this one stays frozen">＋ New option</button>`:''}
       <button class="ghost" id="gCsv">Export CSV</button>
-      ${canWrite()?`<button class="ghost" id="gSiteBoq" title="Download the BOQ for the PM / site team as a PDF with all prices, discounts and totals removed — scope, quantities and specs only">📋 Site BOQ (no prices)</button>`:''}
+      ${canWrite()?`<button class="ghost" id="gSiteBoq" title="Download, or WhatsApp to the project PM, a BOQ PDF with all prices, discounts and totals removed — scope, quantities and specs only">📋 Site BOQ (no prices)</button>`:''}
       ${canWrite()?`<button class="ghost" id="gRfq" title="Request vendor quotations — download this BOQ unpriced, import filled quotes to compare">📨 RFQ</button>`:''}
       ${G.partnerBoq?'':`<button class="ghost" id="gPdf" title="Download the client quotation as a PDF file">⬇ Download PDF</button>`}
       <button class="ghost" id="gChat" title="Share this quotation PDF with the team chat">💬 Send to chat</button>
@@ -15440,32 +15440,78 @@ function gSiteBoqDoc(p){
     <div class="ft"><span>Lintel Space Atelier India Pvt Ltd · Site work schedule</span><span>Generated ${esc(today)} · pricing withheld</span></div>
   </div>`;
 }
-async function gSiteBoqPdf(p){
-  if(!G.rows||!G.rows.length) return toast("No items to export");
+/* Build the price-free Site BOQ PDF blob (shared by Download + WhatsApp). */
+async function gSiteBoqBlob(p){
   const doc=gSiteBoqDoc(p);
-  if(!doc) return toast("No items to export");
+  if(!doc) throw new Error("No items to export");
+  await gLoadLib(GPDF_LIB);
   const host=document.createElement("div");
   host.style.cssText="position:fixed;left:-10000px;top:0;width:820px;background:#fff;z-index:-1";
-  host.innerHTML=doc;
+  host.innerHTML=doc; document.body.appendChild(host);
   try{
-    toast("Building site BOQ…");
-    await gLoadLib(GPDF_LIB);
-    document.body.appendChild(host);
-    const blob=await window.html2pdf().from(host.firstElementChild||host).set({
+    return await window.html2pdf().from(host.firstElementChild||host).set({
       margin:[8,8,10,8],
       image:{type:"jpeg",quality:0.95},
       html2canvas:{scale:2,useCORS:true,backgroundColor:"#ffffff",windowWidth:900},
       jsPDF:{unit:"mm",format:"a4",orientation:"portrait"},
       pagebreak:{mode:["css","avoid-all"]}
     }).outputPdf("blob");
-    const v=G.ver||{};
-    const fname=("Lintel-SiteBOQ-"+((v.project_name||(p&&p.name)||v.client_name||"project"))+"-"+(v.version_label||("v"+(v.version||1))))
-                .replace(/[^\w.-]+/g,"-").replace(/-+/g,"-")+".pdf";
-    const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=fname; a.click();
-    setTimeout(()=>URL.revokeObjectURL(a.href),3000);
-    toast("Site BOQ downloaded — prices removed");
-  }catch(e){ toast("Could not build the site BOQ: "+(e.message||e)); }
-  finally{ host.remove(); }
+  } finally { host.remove(); }
+}
+function gSiteBoqFname(p){
+  const v=G.ver||{};
+  return ("Lintel-SiteBOQ-"+((v.project_name||(p&&p.name)||v.client_name||"project"))+"-"+(v.version_label||("v"+(v.version||1))))
+         .replace(/[^\w.-]+/g,"-").replace(/-+/g,"-")+".pdf";
+}
+/* Toolbar entry: a small chooser — Download, or WhatsApp the PDF to the project PM. */
+function gSiteBoqPdf(p){
+  if(!G.rows||!G.rows.length) return toast("No items to export");
+  const v=G.ver||{}, label=(v.version_label||("v"+(v.version||1)));
+  const isProject=!!G.projectId;
+  const pm=(isProject&&p&&p.pm_id)?STAFF.find(s=>String(s.id)===String(p.pm_id)):null;
+  const pmName=pm?(pm.full_name||pm.email||""):"";
+  const pmPhone=pm?(pm.phone||""):"";
+  const pmFirst=(pmName.split(" ")[0])||"PM";
+  const waNote= !isProject
+      ? `<div class="banner" style="background:#FBF3DF;color:#6b5a2a">This is a lead BOQ — <b>WhatsApp&nbsp;to&nbsp;PM</b> is available once it becomes a project. Download and forward for now.</div>`
+    : (pm&&pmPhone) ? `<div class="field"><label>Will WhatsApp to</label><div style="font-weight:600">${esc(pmName)} <span style="color:var(--ink-soft);font-weight:400">· Project Manager</span></div></div>`
+    : (p&&p.pm_id) ? `<div class="banner" style="background:#FBF3DF;color:#6b5a2a">⚠ ${esc(pmName||"The PM")} has no phone number on file — add one under <b>Project&nbsp;›&nbsp;Team</b> to WhatsApp directly, or download and forward.</div>`
+    : `<div class="banner" style="background:#FBF3DF;color:#6b5a2a">⚠ No Project Manager is assigned — set one under <b>Project&nbsp;›&nbsp;Team</b> to WhatsApp directly, or download and forward.</div>`;
+  openModal(`<div class="modal-h">📋 Site BOQ · ${esc(label)}</div>
+    <div class="modal-b">
+      <div class="banner">Price-free work schedule for the PM / site team — scope, quantities &amp; specs only. No rates, amounts, discounts or totals.</div>
+      ${waNote}
+    </div>
+    <div class="modal-f">
+      <button class="ghost" onclick="closeModal()">Cancel</button>
+      <button class="ghost" id="sb_dl">⬇ Download PDF</button>
+      ${(isProject&&pm&&pmPhone)?`<button class="primary" id="sb_wa">📲 WhatsApp to ${esc(pmFirst)}</button>`:''}
+    </div>`);
+  $("#sb_dl").onclick=async()=>{
+    const b=$("#sb_dl"); if(b.disabled) return; b.disabled=true; b.textContent="Building…";
+    try{
+      const blob=await gSiteBoqBlob(p);
+      const u=URL.createObjectURL(blob); const a=document.createElement("a"); a.href=u; a.download=gSiteBoqFname(p); a.click();
+      setTimeout(()=>URL.revokeObjectURL(u),4000);
+      toast("Site BOQ downloaded — prices removed");
+    }catch(e){ toast("Could not build the site BOQ: "+(e.message||e)); b.disabled=false; b.textContent="⬇ Download PDF"; }
+  };
+  if($("#sb_wa")) $("#sb_wa").onclick=async()=>{
+    const b=$("#sb_wa"); if(b.disabled) return; b.disabled=true; b.textContent="Saving…";
+    try{
+      const blob=await gSiteBoqBlob(p);
+      const path=`${p.id}/document/${Date.now()}_${gSiteBoqFname(p)}`;
+      const {error:upErr}=await sb.storage.from("project-files").upload(path, blob, {contentType:"application/pdf"});
+      if(upErr) throw new Error(upErr.message);
+      await sb.from("project_files").insert({ project_id:p.id, kind:"document", title:"Site BOQ · "+label+" (no prices)", storage_path:path, file_type:"pdf", size_bytes:blob.size, uploaded_by:me.id });
+      let link=""; try{ const {data:su}=await sb.storage.from("project-files").createSignedUrl(path,14*86400); link=(su&&su.signedUrl)||""; }catch(_){}
+      const n=G.rows.length;
+      const msg=`Hi ${pmFirst},\n\nSite BOQ (work schedule — no pricing) for ${p.code||p.name||v.project_name||"the project"} · ${label}.\n${n} line item${n!==1?"s":""} — scope, quantities & specs.${link?`\n\nView / download (valid 14 days):\n${link}`:""}\n\n— Lintel OS`;
+      closeModal();
+      waOpen(pmPhone,msg);
+      toast("Saved to Documents — opening WhatsApp");
+    }catch(e){ toast("Share failed: "+(e.message||e)); b.disabled=false; b.textContent="📲 WhatsApp to "+pmFirst; }
+  };
 }
 
 /* =====================================================================
@@ -15759,7 +15805,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b123 · 1 Dec 2026";
+const APP_BUILD = "b124 · 1 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
