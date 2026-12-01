@@ -11199,7 +11199,7 @@ async function gBoqList(p, body, versions){
       <td style="padding:9px 10px;color:var(--ink-soft)">${i+1}</td>
       <td style="padding:9px 10px">
         <a data-open="${v.id}" style="color:var(--brass);font-weight:700;cursor:pointer;text-decoration:underline;text-underline-offset:2px">${esc(nm)}</a>${(canWrite()||gPartnerCanEdit(v))?` <button class="linkbtn" data-rename="${v.id}" title="Rename this BOQ" style="font-size:11px">✎</button>`:""}
-        <div style="font-size:11px;color:var(--ink-soft);margin-top:2px">${esc(v.version_label||("v"+v.version))}${badges?" · "+badges:""}${(canWrite()&&!v.locked_at&&gReviewStatus(v)==="approved")?` · <button class="linkbtn" data-final="${v.id}" title="Mark this BOQ as the Final quote — it locks immediately and only Amit can change it afterwards" style="font-size:11px;color:#3C7A4E;font-weight:700">★ Mark Final</button>`:(canWrite()&&!v.locked_at&&gReviewStatus(v)!=="approved")?` · <span style="font-size:10px;color:var(--ink-soft)" title="Submit this BOQ for LQS review and get it approved before it can be marked Final / sent to the client">⏳ needs LQS approval</span>`:""}</div>
+        <div style="font-size:11px;color:var(--ink-soft);margin-top:2px">${esc(v.version_label||("v"+v.version))}${badges?" · "+badges:""}${(canWrite()&&!v.locked_at&&!gNeedsApproval(v))?` · <button class="linkbtn" data-final="${v.id}" title="Mark this BOQ as the Final quote — it locks immediately and only Amit can change it afterwards" style="font-size:11px;color:#3C7A4E;font-weight:700">★ Mark Final</button>`:(canWrite()&&!v.locked_at&&gNeedsApproval(v))?` · <span style="font-size:10px;color:var(--ink-soft)" title="Submit this BOQ for LQS review and get it approved before it can be marked Final / sent to the client">⏳ needs LQS approval</span>`:""}</div>
       </td>
       <td style="padding:9px 10px;text-align:right;font-weight:600;font-variant-numeric:tabular-nums">${v.total!=null?fmt(Number(v.total)):"—"}</td>
       <td style="padding:9px 10px">${esc(who(v.created_by))}<div style="font-size:11px;color:var(--ink-soft)">${dt(v.created_at)}</div></td>
@@ -11451,7 +11451,8 @@ function gPartnerOwns(v){ return !!(G.partnerBoq && v && me && String(v.created_
 function gReviewStatus(v){ return ((v||G.ver||{}).review_status)||"none"; }
 function gPartnerCanEdit(v){ return gPartnerOwns(v) && ["none","returned"].includes(gReviewStatus(v)); }
 function gIsPartnerBoq(v){ v=v||G.ver||{}; return PROFILE_ROLES[v.created_by]==="design_partner"; }
-function gNeedsApproval(v){ v=v||G.ver||{}; return !v.locked_at && gReviewStatus(v)!=="approved"; }  // LQS-01: every unlocked BOQ needs review+approval before client submission
+const LQS_CUTOFF=new Date("2026-12-01T00:00:00+05:30");  // LQS gate applies to BOQs created on/after this; older ones are exempt (Amit, 1 Dec 2026)
+function gNeedsApproval(v){ v=v||G.ver||{}; return !v.locked_at && gReviewStatus(v)!=="approved" && new Date(v.created_at||0) >= LQS_CUTOFF; }  // LQS-01: every unlocked BOQ created on/after 1 Dec needs review+approval before client submission
 function gCanApprove(p){ return canWrite() && (isAdminLevel() || (p&&p.consultant_id&&String(p.consultant_id)===String(myTeamId()))); }
 function gCanEdit(){ return (canWrite()||gPartnerCanEdit(G.ver)) && (!gLocked() || isBoqAdmin()); }
 
@@ -11534,7 +11535,7 @@ function gRender(p, body){
     </div>
     <div class="gact">
       ${ro?'':`<button class="ghost" id="gSave">Save now</button>`}
-      ${((((G.partnerBoq&&gPartnerCanEdit(G.ver))||(canWrite()&&!G.partnerBoq&&["none","returned"].includes(gReviewStatus())))&&!L.locked))?`<button class="primary" id="gSubmit" title="Submit this BOQ to the LQS cost review — it audits the BOQ and emails comments; a human then approves before it can go to the client">📨 Submit for LQS review</button>`:''}
+      ${((((G.partnerBoq&&gPartnerCanEdit(G.ver))||(canWrite()&&!G.partnerBoq&&["none","returned"].includes(gReviewStatus())&&gNeedsApproval()))&&!L.locked))?`<button class="primary" id="gSubmit" title="Submit this BOQ to the LQS cost review — it audits the BOQ and emails comments; a human then approves before it can go to the client">📨 Submit for LQS review</button>`:''}
       ${(gReviewStatus()==="submitted"&&!L.locked&&(gIsPartnerBoq()?gCanApprove(p):isAdminLevel()))?`<button class="primary" id="gApprove" title="Approve this BOQ after the LQS review — it can then be shared with the client">✅ Approve</button><button class="ghost" id="gReturn" title="Send it back to the consultant with a note">↩ Send back</button>`:''}
       ${(G.partnerBoq&&gPartnerOwns(G.ver)&&gReviewStatus()==="approved"&&!L.locked)?`<button class="ghost" id="gReqEdit" title="Ask the design consultant to reopen this approved BOQ so you can edit it">✏️ Request edit</button>`:''}
       ${(gCanApprove(p)&&gIsPartnerBoq()&&gReviewStatus()==="edit_requested")?`<button class="primary" id="gEditOk" title="Reopen this BOQ for the design partner to edit">✅ Approve edit</button><button class="ghost" id="gEditNo" title="Decline — keep the BOQ approved">✖ Decline</button>`:''}
@@ -13079,7 +13080,7 @@ async function gListMarkFinal(p, versionId, versions, body){
   if(!canWrite()) return;                         // staff only (designer/sales/presales/admin)
   const v=(versions||[]).find(x=>String(x.id)===String(versionId)); if(!v) return;
   if(v.locked_at){ toast("This BOQ is already locked."); return; }
-  if(gReviewStatus(v)!=="approved"){ toast("This BOQ needs LQS approval first — open it, submit for LQS review, and get it approved before marking it Final.",7000); return; }
+  if(gNeedsApproval(v)){ toast("This BOQ needs LQS approval first — open it, submit for LQS review, and get it approved before marking it Final.",7000); return; }
   const nameOf=x=>(x.title&&x.title.trim())||x.version_label||("v"+x.version);
   const existingFinal=(versions||[]).find(x=>x.locked_at&&x.locked_reason==='finalised');
   if(existingFinal){
@@ -13897,6 +13898,12 @@ function gSectionFooter(st,ro,fin){
     </div>
   </div>`;
 }
+// LQS-02 (Amit, 1 Dec 2026): a design consultant may not discount a section/line that has
+// no price boost — discounting the base price eats into margin. Admin / sales bypass.
+function gBoostBlocksDisc(stream){
+  const dc=["design_consultant","interior_designer","design_partner"].includes(myRole);
+  return dc && !(Number((gStreamSettings(stream)||{}).boost)>0);
+}
 function gDrawTable(ro){ const t=$("#gsecs"); if(t) t.innerHTML=gSectionsHtml(ro); gBindTable(ro); }
 function gBindTable(ro){
   if(ro) return;
@@ -13905,7 +13912,7 @@ function gBindTable(ro){
       const r=G.rows.find(x=>x.id==inp.dataset.id), f=inp.dataset.f;
       if(!r) return;
       if(['rate','w','h','qty'].includes(f)){ r[f]=parseFloat(inp.value)||0; if(f==='rate')r.originalRate=r.rate; if((f==='w'||f==='h')&&r.w&&r.h)r.qty=Math.round(r.w*r.h*10)/10; r.amount=r.rate*r.qty; gDrawTable(ro); gTotals(); }
-      else if(f==='linedisc'){ let want=Math.max(0,Math.min(100,parseFloat(inp.value)||0)); if(gDiscRuleOn()&&want>gDiscAuthority()){ toast(`Discount authority: up to ${gDiscAuthority()}% for you`); want=gDiscAuthority(); } const cap=gLineDiscCap(r); r.lineDisc=Math.min(want,cap); if(want>cap) toast(`Line discount capped at ${cap}% — ${gTradeOf(r)==='civil_demolition'?'civil work takes at most 8%':(Number(r.cost)>0?'20% margin floor on this item':'no cost on file, max 10%')}`); gDrawTable(ro); gTotals(); }
+      else if(f==='linedisc'){ if((parseFloat(inp.value)||0)>0 && gBoostBlocksDisc(rowStream(r))){ inp.value=0; r.lineDisc=0; toast("No price boost on this section — you can't discount the base price. Add a Price Boost first, or ask Amit.",7000); gDrawTable(ro); gTotals(); return; } let want=Math.max(0,Math.min(100,parseFloat(inp.value)||0)); if(gDiscRuleOn()&&want>gDiscAuthority()){ toast(`Discount authority: up to ${gDiscAuthority()}% for you`); want=gDiscAuthority(); } const cap=gLineDiscCap(r); r.lineDisc=Math.min(want,cap); if(want>cap) toast(`Line discount capped at ${cap}% — ${gTradeOf(r)==='civil_demolition'?'civil work takes at most 8%':(Number(r.cost)>0?'20% margin floor on this item':'no cost on file, max 10%')}`); gDrawTable(ro); gTotals(); }
       else if(f==='stream'){ r.stream=normStream(inp.value); G.dirty=true; gDrawTable(ro); gTotals(); }
       else if(f==='cat'){
         r.cat=inp.value;
@@ -13929,6 +13936,8 @@ function gBindTable(ro){
   // per-section financial settings (fee / discount / GST / boost)
   $$("#gsecs .ii-sec").forEach(inp=>{
     inp.onchange=()=>{ let val=inp.value;
+      if(inp.dataset.k==='disc' && (Number(val)||0)>0 && gBoostBlocksDisc(inp.dataset.sec)){ inp.value=0; toast("No price boost on the "+(STREAM_LABEL[inp.dataset.sec]||"section")+" — you can't discount the base price. Add a Price Boost first, or ask Amit.",7000); gSetStreamSetting(inp.dataset.sec,"disc",0); gDrawTable(ro); gTotals(); return; }
+      if(inp.dataset.k==='boost' && (Number(val)||0)<=0 && Number((gStreamSettings(inp.dataset.sec)||{}).disc)>0 && ["design_consultant","interior_designer","design_partner"].includes(myRole)){ toast("Removing the price boost also clears the discount on "+(STREAM_LABEL[inp.dataset.sec]||"this section")+" — you can't discount the base price.",7000); gSetStreamSetting(inp.dataset.sec,"disc",0); }
       if(inp.dataset.k==='disc'&&gDiscRuleOn()){ const a=gDiscAuthority(), want=Number(val)||0; if(want>a){ val=a; toast(`Discount authority: you can give up to ${a}% — ${a<10?'Rafiya can approve up to 10%, ':''}Amit beyond that. Set to ${a}%.`); } }
       gSetStreamSetting(inp.dataset.sec, inp.dataset.k, val); gDrawTable(ro); gTotals();
       if(inp.dataset.k==='disc'){ const fin=gStreamFin(inp.dataset.sec); if(fin.capped) toast(`${STREAM_LABEL[inp.dataset.sec]}: ${fin.capped} line${fin.capped===1?'':'s'} capped by the margin rule — effective discount ${fin.effDisc}%`); } };
@@ -15287,7 +15296,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b117 · 1 Dec 2026";
+const APP_BUILD = "b118 · 1 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
