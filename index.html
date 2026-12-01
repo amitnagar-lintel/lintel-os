@@ -15356,7 +15356,10 @@ function gSiteBoqDoc(p){
   const title=v.project_name||(p&&p.name)||v.client_name||"Project";
   const client=v.client_name||(p&&p.client_name)||"";
   const code=(p&&p.code)||"";
+  const titleHasCode=code && title.indexOf(code)>=0;   // project_name often already carries the code
   const ver=v.version_label||("v"+(v.version||1));
+  // One shared, fixed column template so every section table lines up identically.
+  const COLS=`<colgroup><col style="width:4%"><col style="width:13%"><col style="width:15%"><col style="width:33%"><col style="width:10%"><col style="width:7%"><col style="width:8%"><col style="width:10%"></colgroup>`;
   const today=new Date().toLocaleDateString("en-IN",{day:"2-digit",month:"short",year:"numeric"});
   const scopeCell=s=> s==='excluded'?'<span class="tg ex">Excluded</span>'
                     : s==='optional'?'<span class="tg op">Optional</span>'
@@ -15375,16 +15378,16 @@ function gSiteBoqDoc(p){
         <td>${esc(r.room||'—')}</td>
         <td>${esc(r.cat||'')}</td>
         <td><div class="it">${esc(r.item||'')}</div>${r.remarks?`<div class="rm">${esc(r.remarks)}</div>`:''}</td>
-        <td class="nm">${esc(dim)}</td>
+        <td class="ct">${esc(dim)}</td>
         <td class="ct">${esc(r.unit||'')}</td>
         <td class="nm qt">${r.qty||''}</td>
         <td class="ct">${scopeCell(gScope(r))}</td>
       </tr>`;
     });
     sections+=`<section class="sec"><h2>${esc(label)}<span class="cnt">${n} item${n!==1?'s':''}</span></h2>
-      <table><thead><tr>
+      <table>${COLS}<thead><tr>
         <th class="nm">#</th><th>Room / Space</th><th>Category</th><th>Item / Work</th>
-        <th class="nm">W × H</th><th class="ct">Unit</th><th class="nm">Qty</th><th class="ct">Scope</th>
+        <th class="ct">W × H</th><th class="ct">Unit</th><th class="nm">Qty</th><th class="ct">Scope</th>
       </tr></thead><tbody>${body}</tbody></table></section>`;
   });
   return `<div id="siteboq-doc"><style>
@@ -15402,15 +15405,14 @@ function gSiteBoqDoc(p){
     #siteboq-doc .meta div{padding:9px 22px;border-right:1px solid #e4e0d8}
     #siteboq-doc .meta .k{font-size:8px;letter-spacing:1.2px;text-transform:uppercase;color:#8a8577}
     #siteboq-doc .meta .vv{font-size:12px;font-weight:600;color:#0D0D27;margin-top:2px}
-    #siteboq-doc .note{background:#FBF3DF;border-left:3px solid #C9A24B;color:#6b5a2a;font-size:10px;padding:8px 22px;font-weight:500}
     #siteboq-doc .wrap{padding:16px 22px 0}
     #siteboq-doc .sec{margin-bottom:16px;page-break-inside:auto}
     #siteboq-doc .sec h2{font-size:12px;font-weight:700;color:#0D0D27;margin:0 0 6px;padding-bottom:5px;border-bottom:2px solid #0D0D27;display:flex;justify-content:space-between;align-items:baseline;text-transform:uppercase;letter-spacing:.5px}
     #siteboq-doc .sec h2 .cnt{font-size:9px;font-weight:600;color:#8a8577;letter-spacing:1px}
-    #siteboq-doc table{width:100%;border-collapse:collapse}
+    #siteboq-doc table{width:100%;border-collapse:collapse;table-layout:fixed}
     #siteboq-doc thead{display:table-header-group}
     #siteboq-doc th{background:#f1ede4;color:#5a5648;font-size:8.5px;letter-spacing:.6px;text-transform:uppercase;text-align:left;padding:6px 8px;border-bottom:1px solid #d8d2c4}
-    #siteboq-doc td{padding:6px 8px;border-bottom:1px solid #eee7da;vertical-align:top}
+    #siteboq-doc td{padding:6px 8px;border-bottom:1px solid #eee7da;vertical-align:top;word-break:break-word;overflow-wrap:anywhere}
     #siteboq-doc tr,td,th{page-break-inside:avoid}
     #siteboq-doc .nm{text-align:right;white-space:nowrap}
     #siteboq-doc .ct{text-align:center;white-space:nowrap}
@@ -15429,13 +15431,12 @@ function gSiteBoqDoc(p){
       <div class="rt"><div class="t">SITE BOQ</div><div class="s">Prices removed</div></div>
     </div>
     <div class="meta">
-      <div><div class="k">Project</div><div class="vv">${esc(title)}${code?` · ${esc(code)}`:''}</div></div>
+      <div><div class="k">Project</div><div class="vv">${esc(title)}${(code&&!titleHasCode)?` · ${esc(code)}`:''}</div></div>
       ${client?`<div><div class="k">Client</div><div class="vv">${esc(client)}</div></div>`:''}
       <div><div class="k">BOQ version</div><div class="vv">${esc(ver)}${v.locked_at?' · locked':''}</div></div>
       <div><div class="k">Line items</div><div class="vv">${grand}</div></div>
       <div><div class="k">Issued</div><div class="vv">${esc(today)}</div></div>
     </div>
-    <div class="note">⚑ Internal site document — all rates, amounts, discounts and totals have been intentionally removed. Scope, quantities and specifications only.</div>
     <div class="wrap">${sections}</div>
     <div class="ft"><span>Lintel Space Atelier India Pvt Ltd · Site work schedule</span><span>Generated ${esc(today)} · pricing withheld</span></div>
   </div>`;
@@ -15805,7 +15806,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b124 · 1 Dec 2026";
+const APP_BUILD = "b125 · 1 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
