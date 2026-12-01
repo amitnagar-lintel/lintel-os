@@ -15446,14 +15446,20 @@ async function gSiteBoqBlob(p){
   const doc=gSiteBoqDoc(p);
   if(!doc) throw new Error("No items to export");
   await gLoadLib(GPDF_LIB);
+  const W=820;
   const host=document.createElement("div");
-  host.style.cssText="position:fixed;left:-10000px;top:0;width:820px;background:#fff;z-index:-1";
+  host.style.cssText="position:fixed;left:-10000px;top:0;width:"+W+"px;background:#fff;z-index:-1";
   host.innerHTML=doc; document.body.appendChild(host);
   try{
+    /* windowWidth MUST track the real window and width MUST be the element's
+       own width, or html2canvas crops at the real-window rect while laying the
+       clone out at windowWidth — the two disagree and the whole sheet lands
+       shifted sideways, clipping the left (#/Room) columns and leaving a blank
+       band on the right. Same fix as gPdfBlob. */
     return await window.html2pdf().from(host.firstElementChild||host).set({
       margin:[8,8,10,8],
       image:{type:"jpeg",quality:0.95},
-      html2canvas:{scale:2,useCORS:true,backgroundColor:"#ffffff",windowWidth:900},
+      html2canvas:{scale:2,useCORS:true,backgroundColor:"#ffffff",width:W,windowWidth:Math.max(W,window.innerWidth||1024),scrollX:0,scrollY:0},
       jsPDF:{unit:"mm",format:"a4",orientation:"portrait"},
       pagebreak:{mode:["css","avoid-all"]}
     }).outputPdf("blob");
@@ -15806,7 +15812,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b126 · 1 Dec 2026";
+const APP_BUILD = "b127 · 1 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
