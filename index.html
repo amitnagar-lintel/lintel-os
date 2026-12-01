@@ -1390,7 +1390,7 @@ function renderSlaQueue(rows){
   </div>`;
   const tog=$("#slaToggle"); if(tog) tog.onclick=()=>{ _slaShowAll=!_slaShowAll; renderSlaQueue(rows); };
   host.querySelectorAll("[data-open]").forEach(el=>el.onclick=()=>{ gotoTab("leads"); setTimeout(()=>openLead(Number(el.dataset.open)),40); });
-  host.querySelectorAll("[data-logcall]").forEach(b=>b.onclick=async(e)=>{ e.stopPropagation(); const {data:l}=await sb.from("leads").select(LEAD_COLS).eq("id",Number(b.dataset.logcall)).single(); if(l) s2lLogCall(l); });
+  host.querySelectorAll("[data-logcall]").forEach(b=>b.onclick=async(e)=>{ e.stopPropagation(); const {data:l}=await sb.from("leads").select(leadCols()).eq("id",Number(b.dataset.logcall)).single(); if(l) s2lLogCall(l); });
   s2lStartTicker();
 }
 /* SLA-01: meetings whose time has passed with no outcome — must be closed out (Held / No-show / Rescheduled). */
@@ -1463,7 +1463,7 @@ function s2lRenderTodayCalls(calls){
   host.querySelectorAll("[data-open]").forEach(el=>el.onclick=()=>{ gotoTab("leads"); setTimeout(()=>openLead(Number(el.dataset.open)),40); });
   host.querySelectorAll("[data-logcall]").forEach(b=>b.onclick=async(e)=>{
     e.stopPropagation();
-    const {data:l}=await sb.from("leads").select(LEAD_COLS).eq("id",Number(b.dataset.logcall)).single();
+    const {data:l}=await sb.from("leads").select(leadCols()).eq("id",Number(b.dataset.logcall)).single();
     if(l) s2lLogCall(l);
   });
 }
@@ -1580,6 +1580,7 @@ async function enter(session){
       b.onclick=()=>{ document.querySelectorAll("nav.tabs button").forEach(x=>x.classList.remove("active"));
         b.classList.add("active"); activeLead=null; activeProject=null; if(typeof gStopAutosave==="function")gStopAutosave(); render(b.dataset.view); };
     });
+    await vaultLoadMode();
     osRestoreRoute();
     punchGate();
   } catch(e) {
@@ -1640,6 +1641,14 @@ function waOpen(phone,message){
   window.open(url,"_blank");
 }
 /* ===== LEADS-01 · Lead Vault: client numbers live in the database, every look is logged ===== */
+// LEADS-04: masking is a switch. app_flags.lead_vault.mask=false (1 Dec 2026, Amit) → numbers and emails show as
+// before, WhatsApp / Call open on this device, Reveal is hidden. The vault log, Inbox and call infra stay underneath.
+let VAULT_MASK=true;
+async function vaultLoadMode(){ try{ const {data}=await sb.rpc("lead_vault_mode"); VAULT_MASK=!(data&&data.mask===false); if(data&&data.telephony) window._telephony=data.telephony; }catch(_){ VAULT_MASK=true; } }
+function lp(l){ return VAULT_MASK?((l&&l.phone_mask)||""):((l&&(l.phone||l.phone_mask))||""); }
+function le(l){ return VAULT_MASK?((l&&l.email_mask)||""):((l&&(l.email||l.email_mask))||""); }
+function leadCols(){ return VAULT_MASK?LEAD_COLS:LEAD_COLS+",phone,email"; }
+function leadListCols(){ return VAULT_MASK?LEADS_LIST_COLS:LEADS_LIST_COLS+",phone,email"; }
 function lostCode(reason){ return ({budget_too_high:"budget",competitor:"chose_other_studio",local_contractor:"diy_contractor",possession_delay:"timeline",unresponsive:"unreachable",timeline_mismatch:"timeline",scope_too_small:"not_interested",location:"other",not_a_fit:"other"})[reason]||"other"; }
 async function vaultFetch(l,field,reason){
   const id=(l&&typeof l==="object")?l.id:l;
@@ -1651,6 +1660,7 @@ async function vaultFetch(l,field,reason){
 // LEADS-02: WhatsApp a lead = open the OS Inbox on the company number with the message drafted.
 // The number never reaches the device; the send goes through the lead-inbox edge function.
 async function vaultWa(l,message,label){
+  if(!VAULT_MASK){ waOpen(l.phone||"",message); sb.rpc("lead_log",{p_lead_id:Number(l.id),p_kind:"wa_open",p_meta:{label:label||"",mask:false}}).then(()=>{}); return; }
   window._inboxDraft={lead:Number(l.id),text:message||"",label:label||""};
   activeLead=Number(l.id); leadTab="journal"; leadSubSel.journal="inbox";
   try{ closeModal(); }catch(_){}
@@ -1658,6 +1668,7 @@ async function vaultWa(l,message,label){
 }
 // The old path (logged reveal + wa.me on this device) — only from the Inbox's "Open in WhatsApp app instead"
 async function vaultWaApp(l,message,label){
+  if(!VAULT_MASK){ waOpen(l.phone||"",message); sb.rpc("lead_log",{p_lead_id:Number(l.id),p_kind:"wa_open",p_meta:{label:label||"",mask:false}}).then(()=>{}); return; }
   const r=await vaultFetch(l,"phone","WhatsApp app · "+(label||"message")); if(!r) return;
   waOpen(r.value,message);
   sb.rpc("lead_log",{p_lead_id:Number(l.id),p_kind:"wa_open",p_meta:{label:label||""}}).then(()=>{});
@@ -1671,10 +1682,10 @@ async function lwInbox(l,body){
   const tk=l.inbox_takeover_until&&new Date(l.inbox_takeover_until)>new Date();
   const firstN=(l.name||"the client").trim().split(/\s+/)[0];
   body.innerHTML=`<div class="panel lwInbox" style="max-width:760px">
-    <h3>WhatsApp inbox <span class="mono" style="font-weight:400;opacity:.5;font-size:13px">· Lintel number · ${esc(l.phone_mask||"no number on file")}</span></h3>
+    <h3>WhatsApp inbox <span class="mono" style="font-weight:400;opacity:.5;font-size:13px">· Lintel number · ${esc(lp(l)||"no number on file")}</span></h3>
     <div class="s2l-hint" id="lwInboxHint" style="margin-bottom:8px">${tk?`You (or a teammate) have taken over this chat — Priya stays quiet until ${esc(psWhen(l.inbox_takeover_until))}.`:`Priya answers new messages on this chat. Your first reply from here pauses her for 48 hours.`}</div>
     <div class="chat-msgs" id="lwInboxMsgs" style="height:420px;border:1px solid var(--line-2);border-radius:12px">Loading…</div>
-    ${w&&l.phone_mask?`<div class="chat-compose" style="border:1px solid var(--line-2);border-radius:12px;margin-top:8px">
+    ${w&&lp(l)?`<div class="chat-compose" style="border:1px solid var(--line-2);border-radius:12px;margin-top:8px">
       <textarea id="lwInboxText" rows="2" placeholder="Message ${esc(firstN)} from the Lintel number… (Enter sends · Shift+Enter new line)">${esc(draft?draft.text:"")}</textarea>
       <button class="cbtn" id="lwInboxSend" title="Send from the company WhatsApp number">➤</button></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;font-size:12px;color:var(--ink-soft)">
@@ -1682,7 +1693,7 @@ async function lwInbox(l,body){
       <button class="ghost sm" id="lwInboxApp" title="Fetches the number as a logged reveal and opens WhatsApp on this device">Open in WhatsApp app instead</button>
       <span id="lwInboxWin"></span>
       ${tk?`<button class="linkbtn" id="lwInboxRelease" style="font-size:12px;margin-left:auto">Hand back to Priya</button>`:""}
-    </div>`:(l.phone_mask?"":`<div class="tl-empty" style="margin-top:8px">No phone number on file for this lead.</div>`)}
+    </div>`:(lp(l)?"":`<div class="tl-empty" style="margin-top:8px">No phone number on file for this lead.</div>`)}
   </div>`;
   const paint=async()=>{
     const host=$("#lwInboxMsgs"); if(!host) return;
@@ -1736,12 +1747,19 @@ async function lwInbox(l,body){
 }
 async function vaultCall(id){
   const lid=Number((id&&typeof id==="object")?id.id:id);
+  if(!VAULT_MASK){
+    const {data:x}=await sb.from("leads").select("phone").eq("id",lid).maybeSingle();
+    const d=String((x&&x.phone)||"").replace(/[^\d+]/g,""); if(!d) return toast("No valid phone number");
+    sb.rpc("lead_log",{p_lead_id:lid,p_kind:"call",p_meta:{mask:false}}).then(()=>{});
+    location.href="tel:"+d; return;
+  }
   const r=await vaultFetch(lid,"phone","Call"); if(!r) return;
   const d=String(r.value||"").replace(/[^\d+]/g,""); if(!d) return toast("No valid phone number");
   sb.rpc("lead_log",{p_lead_id:lid,p_kind:"call"}).then(()=>{});
   location.href="tel:"+d;
 }
 async function vaultEmail(l,subject,body){
+  if(!VAULT_MASK){ if(!l.email) return toast("No email on file"); location.href=`mailto:${encodeURIComponent(l.email)}?subject=${encodeURIComponent(subject||"")}&body=${encodeURIComponent(body||"")}`; return; }
   const r=await vaultFetch(l,"email","Email · "+(subject||"")); if(!r||!r.value) return;
   location.href=`mailto:${encodeURIComponent(r.value)}?subject=${encodeURIComponent(subject||"")}&body=${encodeURIComponent(body||"")}`;
 }
@@ -1851,7 +1869,7 @@ function waCustomDialog(l){
   openModal(`
     <div class="modal-h">WhatsApp ${esc(l.name||"")}</div>
     <div class="modal-b">
-      <div class="field"><label>To</label><div>${esc(l.name||"")} · ${esc(l.phone_mask||"")}</div></div>
+      <div class="field"><label>To</label><div>${esc(l.name||"")} · ${esc(lp(l)||"")}</div></div>
       <div class="field"><label>Message</label><textarea id="wa_text" rows="6" style="width:100%">${esc(waLeadMsg(l))}</textarea></div>
     </div>
     <div class="modal-f"><button class="ghost" onclick="closeModal()">Cancel</button><button class="primary" id="wa_send">Send from Inbox →</button></div>`);
@@ -2237,7 +2255,7 @@ async function renderDashboard(){
   });
   const [{data:stats,error:sErr},{data:leads,error},{data:s2l},{data:calls},{data:slaQ},{data:toClose},{data:score},{data:card}]=await Promise.all([
     sb.rpc("dashboard_stats"),
-    sb.from("leads").select(LEAD_COLS).order("updated_at",{ascending:false}).order("id",{ascending:false}).limit(8),
+    sb.from("leads").select(leadCols()).order("updated_at",{ascending:false}).order("id",{ascending:false}).limit(8),
     sb.rpc("s2l_dashboard_stats"),
     sb.rpc("s2l_today_calls"),
     sb.rpc("sla_queue"),
@@ -2340,7 +2358,7 @@ async function renderDashboard(){
           <td><div class="dl-lead"><span class="dl-av">${initials(l.name)}</span>
             <div><div class="dl-name">${esc(l.name)}</div>
               <div class="dl-sub">${esc(l.locality||l.city||"")}</div></div></div></td>
-          <td class="hide-md"><div class="dl-ph">${esc(l.phone_mask||"\u2014")}</div><div class="dl-sub">${esc(l.email_mask||"")}</div></td>
+          <td class="hide-md"><div class="dl-ph">${esc(lp(l)||"\u2014")}</div><div class="dl-sub">${esc(le(l)||"")}</div></td>
           <td class="hide-lg">${esc(l.project_type||l.bhk||"\u2014")}</td>
           <td class="hide-sm dl-val">${l.expected_value?fmt(l.expected_value):"\u2014"}</td>
           <td><span class="stpill" style="--c:${stageColor(l.stage)}">${esc(stageLabel(l.stage))}</span></td>
@@ -2774,7 +2792,7 @@ async function loadLeadsData(force){
   if(!force && _leadsCache && (Date.now()-_leadsCacheAt)<60000) return _leadsCache;
   // leads pages + projects + BOQ totals all in one round-trip (were 4 sequential)
   const [{data:leads,error},{data:projs}]=await Promise.all([
-    sbAllLeads((a,b)=>sb.from("leads").select(LEADS_LIST_COLS).order("id",{ascending:false}).range(a,b)),
+    sbAllLeads((a,b)=>sb.from("leads").select(leadListCols()).order("id",{ascending:false}).range(a,b)),
     sb.from("projects").select("id,code,name,lead_id"),
     loadLeadQuoteTotals()
   ]);
@@ -2927,7 +2945,7 @@ async function drawPresalesSheet(){
   const oldest=dates[6], newest=dates[0];
   const todayI=psDateIST(new Date());
   const [{data:leads,error},{data:rem},{data:acts}]=await Promise.all([
-    sb.from("leads").select(LEAD_COLS).not("stage","in","(won,lost)").order("created_at",{ascending:false}),
+    sb.from("leads").select(leadCols()).not("stage","in","(won,lost)").order("created_at",{ascending:false}),
     sb.from("lead_daily_remarks").select("*").gte("remark_date",oldest).lte("remark_date",newest),
     sb.from("lead_activities").select("lead_id,type,text,created_at").gte("created_at",new Date(new Date(oldest+"T00:00:00").getTime()-6*3600000).toISOString()).order("created_at",{ascending:false})
   ]);
@@ -2937,7 +2955,7 @@ async function drawPresalesSheet(){
   const A={}; (acts||[]).forEach(a=>{ const d=psDateIST(new Date(a.created_at)); const m=(A[a.lead_id]=A[a.lead_id]||{}); (m[d]=m[d]||[]).push(a); });
   const f=leadFilters, q=f.search.toLowerCase();
   const rows=(leads||[]).filter(l=>{
-    if(q && !(`${l.name} ${l.phone_mask||""} ${l.locality||""}`.toLowerCase().includes(q))) return false;
+    if(q && !(`${l.name} ${lp(l)||""} ${l.locality||""}`.toLowerCase().includes(q))) return false;
     if(f.channel && channelOf(l).key!==f.channel) return false;
     if(f.owner==="__none__"){ if(l.consultant_id||l.designer_id||l.pm_id) return false; }
     else if(f.owner && ![l.consultant_id,l.designer_id,l.pm_id,l.presales_id].map(String).includes(String(f.owner))) return false;
@@ -2974,7 +2992,7 @@ async function drawPresalesSheet(){
         return `<tr class="${today?'':'ps-pend'}">
           <td class="ps-lead"><div class="ltd-lead"><span class="ltd-av">${initials(l.name)}</span>
             <div><div class="ltd-name" data-psopen="${l.id}" style="cursor:pointer">${esc(l.name)}</div>
-            <div class="ltd-sub">${esc(l.phone_mask||"")}${l.phone_mask?` <button class="linkbtn" data-pswa="${l.id}">WA</button> <button class="linkbtn" data-pscall="${l.id}">Call</button>`:""}</div>
+            <div class="ltd-sub">${esc(lp(l)||"")}${lp(l)?` <button class="linkbtn" data-pswa="${l.id}">WA</button> <button class="linkbtn" data-pscall="${l.id}">Call</button>`:""}</div>
             <div class="ltd-sub" style="font-size:10.5px;color:#B0AAA2">in: ${psWhen(l.created_at)}</div></div></div></td>
           <td><span class="stpill" style="--c:${stageColor(l.stage)}">${esc(stageLabel(l.stage))}</span></td>
           <td class="ltd-sub">${leadAgeDays(l)}d</td>
@@ -3082,7 +3100,7 @@ function psSlideView(S){
         ${l.next_follow_up?`<span class="ps-sv-chip">f/up ${l.next_follow_up.slice(5)}</span>`:""}
       </div>
       <div class="ps-sv-contact">
-        ${l.phone_mask?`<button class="primary ps-sv-btn" id="psSvCall">📞 ${esc(l.phone_mask)}</button><button class="ghost ps-sv-btn" id="psSvWa">WhatsApp</button>`:""}
+        ${lp(l)?`<button class="primary ps-sv-btn" id="psSvCall">📞 ${esc(lp(l))}</button><button class="ghost ps-sv-btn" id="psSvWa">WhatsApp</button>`:""}
       </div>
       ${lastNoteHtml(l)}${lastActHtml(l)}
       <textarea class="ps-cloud-t ps-sv-ta" id="psSvTa" placeholder="Today's note — Enter saves & moves to the next lead…"></textarea>
@@ -3173,7 +3191,7 @@ async function drawLeadsTable(){
   const leads=data.leads.slice().sort((x,y)=>{ const ax=x.updated_at||"", ay=y.updated_at||""; if(ax!==ay) return ax<ay?1:-1; return (y.id||0)-(x.id||0); });
   const f=leadFilters, q=f.search.toLowerCase();
   const rows=leads.filter(l=>{
-    if(q && !(`${l.name} ${l.phone_mask||""} ${l.email_mask||""} ${l.locality||""} ${l.site_address||""}`.toLowerCase().includes(q))) return false;
+    if(q && !(`${l.name} ${lp(l)||""} ${le(l)||""} ${l.locality||""} ${l.site_address||""}`.toLowerCase().includes(q))) return false;
     if(f.channel && channelOf(l).key!==f.channel) return false;
     // "Unassigned" ignores presales_id — it is auto-set to Maleen on every lead now,
     // so counting it would make this filter permanently return zero rows.
@@ -3218,7 +3236,7 @@ async function drawLeadsTable(){
                 <div class="ltd-sub">${esc(l.locality||l.city||"")}${l.project_type?" · "+esc(l.project_type):""}</div>
                 ${s2lSlaChipHtml(l)?`<div style="margin-top:4px">${s2lSlaChipHtml(l)}</div>`:""}</div>
             </div></td>
-            <td class="hide-md"><div class="ltd-ph">${esc(l.phone_mask||"—")}</div><div class="ltd-sub">${esc(l.email_mask||"")}</div></td>
+            <td class="hide-md"><div class="ltd-ph">${esc(lp(l)||"—")}</div><div class="ltd-sub">${esc(le(l)||"")}</div></td>
             <td class="hide-lg">${esc(l.project_type||l.bhk||"—")}</td>
             <td class="hide-sm ltd-val">${leadPipelineValue(l)?fmt(leadPipelineValue(l)):"—"}</td>
             <td>${pr?`<span class="stpill" style="--c:#2E7D5B">✓ ${esc(pr.code||"Won")}</span>`:`<span class="stpill" style="--c:${stageColor(l.stage)}">${esc(stageLabel(l.stage))}</span>`}${leadAvailBadge(l)?`<div class="ltd-sub">${leadAvailBadge(l)}</div>`:""}</td>
@@ -3248,7 +3266,7 @@ async function drawBoard(){
   const leads=data.leads.slice().sort((x,y)=>{ const ax=x.next_follow_up||"\uffff", ay=y.next_follow_up||"\uffff"; if(ax!==ay) return ax<ay?-1:1; return (y.id||0)-(x.id||0); });
   const f=leadFilters, q=f.search.toLowerCase();
   const filtered=leads.filter(l=>{
-    if(q && !(`${l.name} ${l.phone_mask||""} ${l.locality||""} ${l.site_address||""}`.toLowerCase().includes(q))) return false;
+    if(q && !(`${l.name} ${lp(l)||""} ${l.locality||""} ${l.site_address||""}`.toLowerCase().includes(q))) return false;
     if(f.channel && channelOf(l).key!==f.channel) return false;
     // "Unassigned" ignores presales_id — it is auto-set to Maleen on every lead now,
     // so counting it would make this filter permanently return zero rows.
@@ -3398,8 +3416,8 @@ function leadForm(lead){
     <div class="modal-b">
       <div class="field"><label>Client name</label><input id="f_name" value="${esc(l.name||"")}"></div>
       <div class="grid2">
-        <div class="field"><label>Phone${lead?` <span style="font-weight:400;color:var(--ink-soft)">on file: ${esc(l.phone_mask||"—")} · leave blank to keep</span>`:""}</label><input id="f_phone" value="" placeholder="${lead?esc(l.phone_mask||""):"+91 98xxxxxxxx"}"></div>
-        <div class="field"><label>Email${lead?` <span style="font-weight:400;color:var(--ink-soft)">leave blank to keep</span>`:""}</label><input id="f_email" value="" placeholder="${lead?esc(l.email_mask||""):"client@email.com"}"></div>
+        <div class="field"><label>Phone${lead&&VAULT_MASK?` <span style="font-weight:400;color:var(--ink-soft)">on file: ${esc(lp(l)||"—")} · leave blank to keep</span>`:""}</label><input id="f_phone" value="${(lead&&!VAULT_MASK)?esc(l.phone||""):""}" placeholder="${lead?esc(lp(l)||""):"+91 98xxxxxxxx"}"></div>
+        <div class="field"><label>Email${lead&&VAULT_MASK?` <span style="font-weight:400;color:var(--ink-soft)">leave blank to keep</span>`:""}</label><input id="f_email" value="${(lead&&!VAULT_MASK)?esc(l.email||""):""}" placeholder="${lead?esc(le(l)||""):"client@email.com"}"></div>
       </div>
       <div class="grid2">
         <div class="field"><label>PAN <span style="font-weight:400;color:var(--ink-soft)">(ABCDE1234F)</span></label>${panInputHtml("f_pan", l.pan, "Required to convert to a project")}</div>
@@ -3702,7 +3720,7 @@ async function refreshLead(){ renderLeadWorkspace(activeLead); }
 async function renderLeadWorkspace(id){
   await ensureStaff();
   if(!Object.keys(PROFILE_NAMES).length) await loadProfileNames();
-  const {data:l,error}=await sb.from("leads").select(LEAD_COLS).eq("id",id).single();
+  const {data:l,error}=await sb.from("leads").select(leadCols()).eq("id",id).single();
   if(error||!l){ activeLead=null; return renderLeads(); }
   // legacy deep-links (presentations/vastu/activity/notes) land on their new group tab
   if(LEAD_SUB2GROUP[leadTab]){ if(LEAD_GROUPS[LEAD_SUB2GROUP[leadTab]]) leadSubSel[LEAD_SUB2GROUP[leadTab]]=leadTab; leadTab=LEAD_SUB2GROUP[leadTab]; }
@@ -3847,7 +3865,7 @@ async function lwMeetList(l,body,w){
   ${w?`<div class="ds-card"><h3 style="margin:0 0 12px;font-size:12px;text-transform:uppercase;letter-spacing:.6px;color:var(--brass-deep)">Schedule a client meeting</h3>
     <div class="grid2">
       <div class="field"><label>Title</label><input id="lm_title" placeholder="e.g. Requirement discussion" value="Discovery meeting"></div>
-      <div class="field"><label>Client email (guest)</label><input id="lm_email" placeholder="${esc(l.email_mask||"client@email.com")}" value=""></div>
+      <div class="field"><label>Client email (guest)</label><input id="lm_email" placeholder="${esc(le(l)||"client@email.com")}" value="${!VAULT_MASK?esc(l.email||""):""}"></div>
     </div>
     <div class="grid2">
       <div class="field"><label>Date & time</label><input type="datetime-local" id="lm_when"></div>
@@ -3948,15 +3966,15 @@ function lwOverview(l,body){
       </div>
       <div class="panel">
         <h3>Contact</h3>
-        <div class="kv"><span class="k">Phone</span><span class="v">${esc(l.phone_mask||"—")}${l.phone_mask&&canWrite()?` <button class="linkbtn" id="lwReveal" style="font-size:12px;margin-left:6px" title="Show the number for 90 seconds — logged with your name">Reveal</button>`:""}</span></div>
-        <div class="kv"><span class="k">Email</span><span class="v">${esc(l.email_mask||"—")}${l.email_mask&&canWrite()?` <button class="linkbtn" id="lwRevealEmail" style="font-size:12px;margin-left:6px" title="Show the email for 90 seconds — logged with your name">Reveal</button>`:""}</span></div>
+        <div class="kv"><span class="k">Phone</span><span class="v">${esc(lp(l)||"—")}${lp(l)&&canWrite()&&VAULT_MASK?` <button class="linkbtn" id="lwReveal" style="font-size:12px;margin-left:6px" title="Show the number for 90 seconds — logged with your name">Reveal</button>`:""}</span></div>
+        <div class="kv"><span class="k">Email</span><span class="v">${esc(le(l)||"—")}${le(l)&&canWrite()&&VAULT_MASK?` <button class="linkbtn" id="lwRevealEmail" style="font-size:12px;margin-left:6px" title="Show the email for 90 seconds — logged with your name">Reveal</button>`:""}</span></div>
         <div class="kv"><span class="k">Locality</span><span class="v">${esc(l.locality||l.city||"—")}</span></div>
-        ${l.phone_mask?`<div class="contact-row">
+        ${lp(l)?`<div class="contact-row">
           <button class="wa-btn" id="waLead">🟢 WhatsApp</button>
           <button class="wa-btn alt" id="waLeadEdit">Edit message</button>
           <button class="wa-btn alt" id="lwCall">📞 Call</button>
         </div>`:""}
-        ${isAdminLevel()?`<div style="margin-top:8px"><button class="linkbtn" id="lwGrant" style="font-size:12px">Grant a reveal…</button></div>`:`<div class="s2l-hint" style="margin-top:8px">Client contact stays in the OS — WhatsApp and Call fetch it for that one action and log it.</div>`}
+        ${!VAULT_MASK?"":isAdminLevel()?`<div style="margin-top:8px"><button class="linkbtn" id="lwGrant" style="font-size:12px">Grant a reveal…</button></div>`:`<div class="s2l-hint" style="margin-top:8px">Client contact stays in the OS — WhatsApp and Call fetch it for that one action and log it.</div>`}
       </div>
       <div class="panel">
         <h3>Follow-up</h3>
@@ -4012,8 +4030,8 @@ function lwBriefing(l,body){
       <div class="panel">
         <h3>Client & site</h3>
         <div class="kv"><span class="k">Client name</span><span class="v">${esc(l.name||"—")}</span></div>
-        <div class="kv"><span class="k">Phone</span><span class="v">${esc(l.phone_mask||"—")}</span></div>
-        <div class="kv"><span class="k">Email</span><span class="v">${esc(l.email_mask||"—")}</span></div>
+        <div class="kv"><span class="k">Phone</span><span class="v">${esc(lp(l)||"—")}</span></div>
+        <div class="kv"><span class="k">Email</span><span class="v">${esc(le(l)||"—")}</span></div>
         <div class="kv"><span class="k">Current address</span><span class="v">${esc(l.current_address||"—")}</span></div>
         <div class="kv"><span class="k">Site address</span><span class="v">${esc(l.site_address||l.locality||"—")}</span></div>
       </div>
@@ -4446,7 +4464,7 @@ function bindLeadCommon(l){
     openModal(`
       <div class="modal-h">WhatsApp message</div>
       <div class="modal-b">
-        <div class="field"><label>To</label><div>${esc(l.name||"")} · ${esc(l.phone_mask||"")}</div></div>
+        <div class="field"><label>To</label><div>${esc(l.name||"")} · ${esc(lp(l)||"")}</div></div>
         <div class="field"><label>Message</label><textarea id="wa_text" rows="6" style="width:100%">${esc(waLeadMsg(l))}</textarea></div>
       </div>
       <div class="modal-f"><button class="ghost" onclick="closeModal()">Cancel</button><button class="primary" id="wa_send">Send from Inbox →</button></div>`);
@@ -4487,7 +4505,7 @@ async function leadBoqTotal(l){
 /* ---- workflow strip: BOQ → Proposal sent → 10% advance → Convert ---- */
 async function renderLeadBoqFlow(){
   const {l}=_leadBoqCtx; const host=$("#lboqFlow"); if(!host) return;
-  const fresh=(await sb.from("leads").select(LEAD_COLS).eq("id",l.id).single()).data||l;
+  const fresh=(await sb.from("leads").select(leadCols()).eq("id",l.id).single()).data||l;
   Object.assign(l,fresh);
   const total=await leadBoqTotal(l);
   const advance=Math.round(total*0.10);
@@ -4561,8 +4579,8 @@ function shareAdvance(l,total,advance){
     </div>
     <div class="modal-f">
       <button class="ghost" onclick="closeModal()">Close</button>
-      ${l.phone_mask?`<button class="wa-btn" id="adv_wa">🟢 Send on WhatsApp</button>`:""}
-      ${l.email_mask?`<button class="ghost" id="adv_email">✉️ Email</button>`:""}
+      ${lp(l)?`<button class="wa-btn" id="adv_wa">🟢 Send on WhatsApp</button>`:""}
+      ${le(l)?`<button class="ghost" id="adv_email">✉️ Email</button>`:""}
     </div>`);
   // render QR of the UPI link
   try{ new QRCode($("#adv_qr"),{text:upiLink,width:150,height:150,colorDark:"#0D0D27",colorLight:"#ffffff"}); }
@@ -4671,8 +4689,8 @@ async function convertLead(l){
       <div class="banner">This creates a live project from <b>${esc(l.name||"")}</b>, carries over the BOQ${total?` (${fmt(total)})`:""}, and marks the lead won.</div>
       <div class="sec-label">Client details <span style="font-weight:400;font-size:11px;color:#A33C3C;text-transform:none;letter-spacing:0">— all required to open a project</span></div>
       <div class="grid2">
-        <div class="field"><label>Contact number</label><input id="cv_phone" value="" placeholder="${esc(l.phone_mask||"required")}"></div>
-        <div class="field"><label>Email</label><input id="cv_email" value="" placeholder="${esc(l.email_mask||"required")}"></div>
+        <div class="field"><label>Contact number</label><input id="cv_phone" value="${!VAULT_MASK?esc(l.phone||""):""}" placeholder="${esc(lp(l)||"required")}"></div>
+        <div class="field"><label>Email</label><input id="cv_email" value="${!VAULT_MASK?esc(l.email||""):""}" placeholder="${esc(le(l)||"required")}"></div>
       </div>
       <div class="field"><label>PAN <span style="font-weight:400;color:var(--ink-soft)">(optional · ABCDE1234F)</span></label>${panInputHtml("cv_pan", l.pan, "optional")}</div>
       <div class="sec-label" style="margin-top:6px">Site address</div>
@@ -4702,7 +4720,7 @@ async function convertLead(l){
     </div>
     <div class="modal-f"><button class="ghost" onclick="closeModal()">Cancel</button><button class="primary" id="cv_go">Create project →</button></div>`);
   // LEADS-01: pull the contact from the vault for this hand-off (logged as a reveal; blank if not allowed)
-  (async()=>{ for(const f of ["phone","email"]){ const {data:r}=await sb.rpc("lead_reveal",{p_lead_id:l.id,p_reason:"Convert to project",p_field:f}); const el=$("#cv_"+f); if(el&&r&&r.ok&&r.value&&!el.value) el.value=r.value; } })();
+  (async()=>{ if(!VAULT_MASK) return; for(const f of ["phone","email"]){ const {data:r}=await sb.rpc("lead_reveal",{p_lead_id:l.id,p_reason:"Convert to project",p_field:f}); const el=$("#cv_"+f); if(el&&r&&r.ok&&r.value&&!el.value) el.value=r.value; } })();
   $("#cv_go").onclick=async()=>{
     // Double-click guard (Ms Anita, 22 Sep: two clicks 0.8 s apart made LSA-2026-040 AND -041)
     if(convertLead._busy) return;
@@ -13223,6 +13241,10 @@ function $$(s){ return Array.from(document.querySelectorAll(s)); }
    as an instruction ("do X to get Y"), not a changelog line. */
 const WN_KEY="lsa_seen_build";
 const WHATS_NEW=[
+  {build:"b121",date:"1 Dec 2026",title:"Client numbers and emails are visible again",points:[
+    "Lead phone numbers and emails show in full again, as before this morning. <b>WhatsApp</b> and <b>Call</b> on a lead open on your phone directly; Reveal is gone.",
+    "The <b>💬 Inbox</b> tab on a lead stays: use it when you want to message a client from the Lintel number and keep the thread in the OS.",
+  ]},
   {build:"b119",date:"1 Dec 2026",title:"Lead inbox — WhatsApp clients from the Lintel number, inside the OS",points:[
     "Open a lead → <b>Activity & Notes → 💬 Inbox</b>: the WhatsApp thread on the Lintel number — Priya, the client and your team in one place. Type and press <b>Enter</b> to reply from the company number; ticks show sent / delivered / read.",
     "Every <b>WhatsApp</b> button on a lead (card, presales view, templates, advance request) now opens this Inbox with the message drafted, instead of your personal WhatsApp. Your first reply pauses Priya on that chat for 48 hours — press <b>Hand back to Priya</b> when you are done.",
@@ -15384,7 +15406,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b119 · 1 Dec 2026";
+const APP_BUILD = "b121 · 1 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
