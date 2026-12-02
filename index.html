@@ -1279,6 +1279,19 @@ function s2lDupBadgeHtml(l){
 function coldChipHtml(l){
   return l.nurture_status==="priya"?`<span class="s2l-chip s2l-queued" title="Cold-source lead with nothing known yet — Priya nurtures it on WhatsApp. It is assigned and the 15-minute timer starts the moment they reply, or when a consultant takes it.">🤖 Priya nurture</span>`:"";
 }
+// LOSTVERIFY-01 OS chip — shows Priya's double-verify state on a lost lead.
+// Driven purely by leads.lost_verify_status (pending|confirmed|revived); null = no chip.
+// "revived" leads sit back in Contacted, so this is the only cue they were auto-reopened.
+function lvChipHtml(l){
+  const s=l&&l.lost_verify_status;
+  if(s==="pending"){
+    const n=Math.min(2,Math.max(0,Number(l.lost_verify_attempts)||0));
+    return `<span class="s2l-chip s2l-amber" title="Priya is re-checking this lost lead over WhatsApp before it's written off — up to 2 nudges, 2 days apart. A reply reopens it; a 'no' or silence confirms it lost.">⏳ Priya verifying ${n}/2</span>`;
+  }
+  if(s==="confirmed") return `<span class="s2l-chip s2l-queued" title="Priya re-checked this lost lead and it stays lost — the client confirmed, or didn't respond to two nudges.">✓ Verified lost</span>`;
+  if(s==="revived")   return `<span class="s2l-chip s2l-green" title="Priya's re-check brought this back — the client replied they're still interested, so it was reopened to Contacted and the consultant alerted.">♻️ Revived by Priya</span>`;
+  return "";
+}
 async function claimColdLead(l){
   const {data,error}=await sb.rpc("claim_cold_lead",{p_lead_id:l.id});
   if(error) return toast(error.message);
@@ -3011,9 +3024,9 @@ const leadPipelineValue=l=>{ const q=leadQuoteTotals[l.id]; return q>0?q:Number(
 // filter/search/sort then run in memory (no re-fetch per keystroke). Invalidate on writes.
 let _leadsCache=null, _leadsCacheAt=0;
 function invalidateLeadsCache(){ _leadsCache=null; }
-const LEADS_LIST_COLS="id,name,phone_mask,email_mask,source,city,locality,property_type,project_type,budget_band,bant_score,stage,expected_value,owner_id,created_at,updated_at,site_address,next_follow_up,tags,consultant_id,designer_id,pm_id,presales_id,platform,lead_created_at,first_response_at,first_call_at,first_touch_at,sla_breached,sla_due_at,sla_escalated_l1_at,sla_escalated_l2_at,touch_count,last_touch_at,next_touch_due,rnr_count,is_duplicate,nurture_status,won_at,lost_at,activity_status,status_reason,resume_at,expected_close_date,win_probability,s2l_enabled,priya_handoff_at";  // only what the board/table need (was select * = ~2.9MB / 91 cols)
+const LEADS_LIST_COLS="id,name,phone_mask,email_mask,source,city,locality,property_type,project_type,budget_band,bant_score,stage,expected_value,owner_id,created_at,updated_at,site_address,next_follow_up,tags,consultant_id,designer_id,pm_id,presales_id,platform,lead_created_at,first_response_at,first_call_at,first_touch_at,sla_breached,sla_due_at,sla_escalated_l1_at,sla_escalated_l2_at,touch_count,last_touch_at,next_touch_due,rnr_count,is_duplicate,nurture_status,won_at,lost_at,activity_status,status_reason,resume_at,expected_close_date,win_probability,s2l_enabled,priya_handoff_at,lost_verify_status,lost_verify_attempts,lost_verify_last_at";  // only what the board/table need (was select * = ~2.9MB / 91 cols)
 // LEADS-01: every full-row read names its columns — phone/email are not readable from the browser (column grant), so select("*") would be refused
-const LEAD_COLS="id,name,source,city,locality,property_type,budget_band,bant_score,stage,expected_value,owner_id,notes,lost_reason,created_at,updated_at,current_address,site_address,project_type,next_follow_up,tags,q_budget_status,q_authority,q_timeline,q_scope,q_possession,q_financing,q_competing,p_carpet_area,p_config,p_builder,consultant_id,designer_id,pm_id,presales_id,proposal_sent_at,advance_amount,advance_paid_at,staff_reminded_at,client_reminded_at,awaiting_reschedule,mom_nudge_at,assigned_notified_at,activity_nudge_at,meta_lead_id,campaign_name,ad_set_name,platform,lead_created_at,first_response_at,first_call_at,sla_breached,touch_count,last_touch_at,next_touch_due,is_duplicate,duplicate_of,possession_month,nurture_status,pincode,lead_status,won_at,lost_at,activity_status,status_reason,resume_at,status_set_by,status_set_at,pan,site_door_no,site_society,site_area,site_city,site_pincode,site_map_url,site_lat,site_lng,sla_due_at,first_touch_at,sla_escalated_l1_at,sla_escalated_l2_at,rnr_count,lost_note,expected_close_date,win_probability,review_blocker,last_reviewed_at,last_reviewed_by,s2l_enabled,priya_handoff_at,presales_alerted_at,sla_escalated_l3_at,phone_mask,email_mask,lost_reason_code,competitor_name,inbox_takeover_until";
+const LEAD_COLS="id,name,source,city,locality,property_type,budget_band,bant_score,stage,expected_value,owner_id,notes,lost_reason,created_at,updated_at,current_address,site_address,project_type,next_follow_up,tags,q_budget_status,q_authority,q_timeline,q_scope,q_possession,q_financing,q_competing,p_carpet_area,p_config,p_builder,consultant_id,designer_id,pm_id,presales_id,proposal_sent_at,advance_amount,advance_paid_at,staff_reminded_at,client_reminded_at,awaiting_reschedule,mom_nudge_at,assigned_notified_at,activity_nudge_at,meta_lead_id,campaign_name,ad_set_name,platform,lead_created_at,first_response_at,first_call_at,sla_breached,touch_count,last_touch_at,next_touch_due,is_duplicate,duplicate_of,possession_month,nurture_status,pincode,lead_status,won_at,lost_at,activity_status,status_reason,resume_at,status_set_by,status_set_at,pan,site_door_no,site_society,site_area,site_city,site_pincode,site_map_url,site_lat,site_lng,sla_due_at,first_touch_at,sla_escalated_l1_at,sla_escalated_l2_at,rnr_count,lost_note,expected_close_date,win_probability,review_blocker,last_reviewed_at,last_reviewed_by,s2l_enabled,priya_handoff_at,presales_alerted_at,sla_escalated_l3_at,phone_mask,email_mask,lost_reason_code,competitor_name,inbox_takeover_until,lost_verify_status,lost_verify_attempts,lost_verify_last_at";
 async function loadLeadsData(force){
   if(!force && _leadsCache && (Date.now()-_leadsCacheAt)<60000) return _leadsCache;
   // leads pages + projects + BOQ totals all in one round-trip (were 4 sequential)
@@ -3465,7 +3478,7 @@ async function drawLeadsTable(){
             <td class="hide-md"><div class="ltd-ph">${esc(lp(l)||"—")}</div><div class="ltd-sub">${esc(le(l)||"")}</div></td>
             <td class="hide-lg">${esc(l.project_type||l.bhk||"—")}</td>
             <td class="hide-sm ltd-val">${leadPipelineValue(l)?fmt(leadPipelineValue(l)):"—"}</td>
-            <td>${pr?`<span class="stpill" style="--c:#2E7D5B">✓ ${esc(pr.code||"Won")}</span>`:`<span class="stpill" style="--c:${stageColor(l.stage)}">${esc(stageLabel(l.stage))}</span>`}${leadAvailBadge(l)?`<div class="ltd-sub">${leadAvailBadge(l)}</div>`:""}</td>
+            <td>${pr?`<span class="stpill" style="--c:#2E7D5B">✓ ${esc(pr.code||"Won")}</span>`:`<span class="stpill" style="--c:${stageColor(l.stage)}">${esc(stageLabel(l.stage))}</span>`}${leadAvailBadge(l)?`<div class="ltd-sub">${leadAvailBadge(l)}</div>`:""}${lvChipHtml(l)?`<div style="margin-top:4px">${lvChipHtml(l)}</div>`:""}</td>
             <td class="hide-md">${channelChipHtml(l)}</td>
             <td class="hide-lg"><span class="scorepill ${sCls}">${score}</span></td>
             <td class="hide-xl ltd-sub">${esc(owner(l)||"—")}</td>
@@ -3538,7 +3551,7 @@ async function drawBoard(){
       c.innerHTML=`<div class="nm">${esc(l.name)}</div>
         <div class="meta">${[esc(l.locality||l.city||""),l.project_type?esc(l.project_type):"",`<span title="Lead age in days">${leadAgeDays(l)}d</span>`,leadAvailBadge(l)].filter(Boolean).join(" · ")}</div>
         <div class="tagrow">${channelChipHtml(l)}${(l.tags||[]).slice(0,3).map(t=>`<span class="tg">${esc(t)}</span>`).join("")}${l.s2l_enabled===false?`<span class="tg" title="Consultant-handled · Priya silent">🤝</span>`:""}</div>
-        ${(s2lSlaChipHtml(l)||s2lDupBadgeHtml(l)||coldChipHtml(l))?`<div class="s2l-row" style="margin:6px 0 2px">${s2lSlaChipHtml(l)} ${coldChipHtml(l)} ${s2lDupBadgeHtml(l)}</div>`:""}
+        ${(s2lSlaChipHtml(l)||s2lDupBadgeHtml(l)||coldChipHtml(l)||lvChipHtml(l))?`<div class="s2l-row" style="margin:6px 0 2px">${s2lSlaChipHtml(l)} ${coldChipHtml(l)} ${s2lDupBadgeHtml(l)} ${lvChipHtml(l)}</div>`:""}
         <div class="row2"><span class="bant ${sCls}">${score}</span>${(Number(l.touch_count)||0)?" "+s2lTouchDotsHtml(l):""}
         ${l.next_follow_up?`<span class="fu ${dc}">⏱ ${l.next_follow_up.slice(5)}</span>`:""}
         <span class="val" title="${leadPipelineValue(l)?esc(fmt(leadPipelineValue(l))):''}">${leadPipelineValue(l)?fmtC(leadPipelineValue(l)):""}</span></div>
@@ -3967,6 +3980,7 @@ async function renderLeadWorkspace(id){
         ${coldChipHtml(l)}${l.nurture_status==="priya"&&canWrite()?`<button class="primary sm" id="lwClaim" style="margin-left:4px">Take this lead</button>`:""}
         ${l.s2l_enabled===false?`<span class="lw-pill" title="Consultant-handled lead: Priya sends no automated messages and no speed-to-lead timer runs. Log a positive call (or edit the lead) to hand it to Priya.">🤝 Consultant-handled · Priya silent</span>`:(l.priya_handoff_at?`<span class="lw-pill" title="A consultant logged a positive call outcome, so Priya is now following up on WhatsApp and keeping this lead warm.">🤖 Priya engaging · since ${String(l.priya_handoff_at).slice(0,10)}</span>`:"")}
         ${s2lDupBadgeHtml(l)}
+        ${lvChipHtml(l)}
         ${channelChipHtml(l,true)}
         ${l.next_follow_up?`<span class="lw-pill due ${dc==="today"?"today":""}">⏱ Follow-up ${l.next_follow_up}</span>`:""}
         ${l.expected_close_date&&l.stage!=="won"&&l.stage!=="lost"?`<span class="lw-pill ${l.expected_close_date<todayISO()?"due today":""}" title="Expected closure (from review)">🎯 Close by ${l.expected_close_date}${l.win_probability!=null?" · "+l.win_probability+"%":""}</span>`:""}
@@ -15824,7 +15838,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b131 · 2 Dec 2026";
+const APP_BUILD = "b132 · 2 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
