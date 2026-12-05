@@ -4737,17 +4737,21 @@ async function lwBoq(l, body){
 }
 function refreshLeadBoqFlow(){ if(_leadBoqCtx) renderLeadBoqFlow(); }
 
-async function leadBoqTotal(l){
-  const {data}=await sb.from("boq_versions").select("total").eq("lead_id",l.id).order("version",{ascending:false}).order("id",{ascending:false}).limit(1);
-  return data&&data[0]?Number(data[0].total)||0:0;
+// OPTIONS-01: with several quote options on a lead, the strip follows the option that is open
+// in the workspace (same rule as leadBoqGenerator: the opened one, else the newest).
+async function leadBoqPick(l){
+  const {data}=await sb.from("boq_versions").select("id,total,version,version_label").eq("lead_id",l.id).order("version",{ascending:false}).order("id",{ascending:false});
+  const vs=data||[], cur=vs.find(v=>String(v.id)===String(G.openVersionId))||vs[0]||null;
+  return { total:cur?Number(cur.total)||0:0, count:vs.length, label:cur?(cur.version_label||("v"+cur.version)):"" };
 }
+async function leadBoqTotal(l){ return (await leadBoqPick(l)).total; }
 
 /* ---- workflow strip: BOQ → Proposal sent → 10% advance → Convert ---- */
 async function renderLeadBoqFlow(){
   const {l}=_leadBoqCtx; const host=$("#lboqFlow"); if(!host) return;
   const fresh=(await sb.from("leads").select(leadCols()).eq("id",l.id).single()).data||l;
   Object.assign(l,fresh);
-  const total=await leadBoqTotal(l);
+  const pick=await leadBoqPick(l), total=pick.total;
   const advance=Math.round(total*0.10);
   const hasBoq=total>0;
   const proposalSent=!!l.proposal_sent_at;
@@ -4767,7 +4771,7 @@ async function renderLeadBoqFlow(){
     </div>
     <div class="wf-actions">
       <div class="wf-amt">
-        <div><span class="k">BOQ total</span><b class="mono">${total?fmt(total):"—"}</b></div>
+        <div><span class="k">BOQ total${pick.count>1?" · "+esc(pick.label):""}</span><b class="mono">${total?fmt(total):"—"}</b></div>
         <div><span class="k">10% advance</span><b class="mono">${advance?fmt(advance):"—"}</b></div>
       </div>
       ${w?`<div class="wf-btns">
@@ -4921,12 +4925,18 @@ function celebrateConversion(code, clientName, onShare){
 
 async function convertLead(l){
   await ensureStaff();
-  const {data:bv}=await sb.from("boq_versions").select("id,total").eq("lead_id",l.id).order("version",{ascending:false}).order("id",{ascending:false}).limit(1);
-  const total=bv&&bv[0]?bv[0].total:0;
+  // OPTIONS-01: a lead can carry several quote options — the converter says which one the client accepted.
+  const {data:bvAll}=await sb.from("boq_versions").select("id,total,version,version_label").eq("lead_id",l.id).order("version",{ascending:false}).order("id",{ascending:false});
+  const bvOpts=bvAll||[], bvMulti=bvOpts.length>1;
+  let bv=bvMulti?[]:bvOpts.slice(0,1);
+  let total=bv[0]?bv[0].total:0;
   openModal(`
     <div class="modal-h">Convert lead to project</div>
     <div class="modal-b">
-      <div class="banner">This creates a live project from <b>${esc(l.name||"")}</b>, carries over the BOQ${total?` (${fmt(total)})`:""}, and marks the lead won.</div>
+      <div class="banner">This creates a live project from <b>${esc(l.name||"")}</b>, carries over the BOQ<span id="cv_boqamt">${total?` (${fmt(total)})`:""}</span>, and marks the lead won.</div>
+      ${bvMulti?`<div class="field"><label>Which quote did the client accept? <span style="font-weight:400;color:#A33C3C;text-transform:none;letter-spacing:0">— required</span></label>
+        <select id="cv_opt"><option value="">— choose the accepted option —</option>${bvOpts.slice().reverse().map(v=>`<option value="${v.id}">${esc(v.version_label||("v"+v.version))} · ${fmt(Number(v.total)||0)}</option>`).join("")}</select>
+        <div class="s2l-hint">This lead has ${bvOpts.length} quote options. The one you pick becomes the project's locked contract BOQ; the others stay on the lead for the record.</div></div>`:""}
       <div class="sec-label">Client details <span style="font-weight:400;font-size:11px;color:#A33C3C;text-transform:none;letter-spacing:0">— all required to open a project</span></div>
       <div class="grid2">
         <div class="field"><label>Contact number</label><input id="cv_phone" value="${!VAULT_MASK?esc(l.phone||""):""}" placeholder="${esc(lp(l)||"required")}"></div>
@@ -4948,7 +4958,7 @@ async function convertLead(l){
       </div>
       <div class="field"><label>Contract value (₹)</label><input id="cv_val" type="number" value="${total||0}"></div>
       <div class="rule"></div>
-      <div class="banner" style="background:#FBF5E6;border-color:#D4B06A">A project can only be opened once the client has paid the <b>10% advance</b>${total?` — that is <b>${fmt(total*0.10)}</b> of ${fmt(total)}`:""}. Recording it here creates the project's first payment entry, and locks this BOQ.</div>
+      <div class="banner" style="background:#FBF5E6;border-color:#D4B06A">A project can only be opened once the client has paid the <b>10% advance</b><span id="cv_advtxt">${total?` — that is <b>${fmt(total*0.10)}</b> of ${fmt(total)}`:""}</span>. Recording it here creates the project's first payment entry, and locks this BOQ.</div>
       <div class="grid2">
         <div class="field"><label>Advance received (₹)</label><input id="cv_adv" type="number" value="${total?Math.round(total*0.10):0}"></div>
         <div class="field"><label>Paid on</label><input id="cv_adv_date" type="date" value="${new Date().toISOString().slice(0,10)}"></div>
@@ -4961,6 +4971,13 @@ async function convertLead(l){
     <div class="modal-f"><button class="ghost" onclick="closeModal()">Cancel</button><button class="primary" id="cv_go">Create project →</button></div>`);
   // LEADS-01: pull the contact from the vault for this hand-off (logged as a reveal; blank if not allowed)
   (async()=>{ if(!VAULT_MASK) return; for(const f of ["phone","email"]){ const {data:r}=await sb.rpc("lead_reveal",{p_lead_id:l.id,p_reason:"Convert to project",p_field:f}); const el=$("#cv_"+f); if(el&&r&&r.ok&&r.value&&!el.value) el.value=r.value; } })();
+  if($("#cv_opt")) $("#cv_opt").onchange=e=>{
+    const c=bvOpts.find(v=>String(v.id)===String(e.target.value));
+    bv=c?[c]:[]; total=c?(Number(c.total)||0):0;
+    $("#cv_boqamt").textContent=total?` (${fmt(total)})`:"";
+    $("#cv_advtxt").innerHTML=total?` — that is <b>${fmt(total*0.10)}</b> of ${fmt(total)}`:"";
+    $("#cv_val").value=total||0; $("#cv_adv").value=total?Math.round(total*0.10):0;
+  };
   $("#cv_go").onclick=async()=>{
     // Double-click guard (Ms Anita, 22 Sep: two clicks 0.8 s apart made LSA-2026-040 AND -041)
     if(convertLead._busy) return;
@@ -4969,6 +4986,7 @@ async function convertLead(l){
     try{ await convertLeadGo(); }catch(e){ toast(e.message||String(e)); } finally{ done(); }
   };
   async function convertLeadGo(){
+    if(bvMulti && !bv[0]) return toast("Pick which quote option the client accepted — it becomes the contract BOQ.");
     // ── client-data gate: no project without contact, email, site address (PAN optional) ──
     const phone=$("#cv_phone").value.trim(), email=$("#cv_email").value.trim(), pan=panResolve("cv_pan", l.pan);
     const sa=readSiteAddr("cv_s", l.site_address);
@@ -5043,7 +5061,7 @@ async function convertLead(l){
       site_city:sa.site_city, site_pincode:sa.site_pincode, site_map_url:sa.site_map_url, site_lat:sa.site_lat, site_lng:sa.site_lng,
       updated_at:new Date().toISOString()}).eq("id",l.id);
     sb.rpc("lead_log",{p_lead_id:l.id,p_kind:"handoff",p_meta:{project:code}}).then(()=>{});
-    await sb.from("lead_activities").insert({lead_id:l.id,type:"Note",text:`Converted to project ${code} · advance ${fmt(adv)} received${designer?" · designer "+staffName(designer):""} · BOQ locked`,by_user:me.id});
+    await sb.from("lead_activities").insert({lead_id:l.id,type:"Note",text:`Converted to project ${code} · advance ${fmt(adv)} received${designer?" · designer "+staffName(designer):""} · BOQ locked${bvMulti&&bv[0]?" · accepted option: "+(bv[0].version_label||("v"+bv[0].version)):""}`,by_user:me.id});
     closeModal(); activeLead=null; render("projects");
     document.querySelectorAll("nav.tabs button").forEach(x=>x.classList.toggle("active",x.dataset.view==="projects"));
     celebrateConversion(code, l.name, ()=>pwJourneyPlan(proj));
@@ -11549,7 +11567,7 @@ async function gBoqList(p, body, versions){
   }).join("");
   body.innerHTML=`<div class="pw-card">
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:12px">
-      <div><h3 style="margin:0">BOQs</h3><div class="sub" style="font-size:12.5px;color:var(--ink-soft);margin-top:2px">Click a <b style="color:var(--brass)">BOQ name</b> to open it. The consultant's contract BOQ stays locked &amp; paid; use <b>＋ New BOQ</b> for the design / execution BOQ. Every BOQ autosaves with who created and last edited it.</div></div>
+      <div><h3 style="margin:0">BOQs</h3><div class="sub" style="font-size:12.5px;color:var(--ink-soft);margin-top:2px">Click a <b style="color:var(--brass)">BOQ name</b> to open it. The consultant's contract BOQ stays locked &amp; paid; use <b>＋ New BOQ</b> for the design / execution BOQ. To quote a second finish (laminate vs acrylic), open a BOQ and press <b>＋ New option</b>. Every BOQ autosaves with who created and last edited it.</div></div>
       ${w?`<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="ghost" id="boqImport" title="Upload a priced BOQ image/PDF, apply your margin, and generate a Lintel quote to share with the client">📄 Import &amp; mark up</button><button class="primary" id="boqNew">＋ New BOQ</button></div>`:""}
     </div>
     <div style="overflow-x:auto">
@@ -11823,6 +11841,31 @@ function gReviewBtns(p, L){
   return h;
 }
 
+/* OPTIONS-01 (b134): quote options — several quotes for ONE client, e.g. a laminate kitchen in
+   one and acrylic in the other. Each option is an ordinary boq_versions row (no new columns):
+   its name lives in version_label (printed as "Version" on the quotation), it has its own LQS
+   review / approval, and Convert asks which option the client accepted. */
+function gOptName(v){ v=v||{}; return v.version_label||("v"+(v.version||1)); }
+function gOptAuto(v){ return !(v&&v.version_label) || /^v\d/i.test(String(v.version_label).trim()); }   // still on the automatic date/time label
+function gOptClean(t){ return String(t||"").trim().replace(/\s*[—–-]\s*$/,"").trim(); }                // "Option B — " → "Option B"
+function gOptionStrip(){
+  const vers=(G.versions||[]).slice().reverse();            // oldest first → A, B, C
+  if(!vers.length || !(canWrite()||vers.length>1)) return "";
+  const cur=G.ver||{};
+  const chip=v=>{
+    const on=String(v.id)===String(G.boqId), rs=gReviewStatus(v);
+    const st=v.locked_at?"🔒":(gLqsGated(v)?(rs==="approved"?"✅":rs==="submitted"?"⏳":""):"");
+    return `<button type="button" data-gopt="${v.id}" title="${on?"You are on this quote":"Open this quote option"}${v.locked_at?" · locked":st==="✅"?" · approved":st==="⏳"?" · under LQS review":""}" style="padding:6px 12px;border-radius:18px;font-size:12px;font-family:inherit;cursor:${on?"default":"pointer"};color:var(--ink);border:${on?"1.5px solid var(--brass);background:#FBF5E6;font-weight:700":"1px solid var(--line-2);background:#fff;font-weight:600"}">${esc(gOptName(v))}<span style="font-weight:500;color:var(--ink-soft)"> · ${Number(v.total)?fmt(Number(v.total)):"no value yet"}</span>${st?" "+st:""}</button>`;
+  };
+  return `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;font-size:12px">
+      <span style="color:var(--ink-soft);font-weight:600;text-transform:uppercase;letter-spacing:.5px;font-size:10.5px">Quote options</span>
+      ${vers.map(chip).join("")}
+      ${canWrite()&&!cur.locked_at?`<button class="linkbtn" id="gOptRename" title="Rename the option you are on" style="font-size:11px">✎ rename</button>`:""}
+      ${canWrite()?`<button class="ghost" id="gOptNew" style="padding:5px 11px;font-size:12px" title="Quote this client a second way — e.g. laminate in one, acrylic in the other">＋ New option</button>`:""}
+      ${canWrite()&&vers.length===1?`<span style="color:var(--ink-soft)">Two finishes for one client? Make each its own option.</span>`:""}
+    </div>`;
+}
+
 function gLockBanner(){
   const L=gLockInfo();
   const box=(bg,bd,html)=>`<div style="margin-bottom:12px;padding:11px 14px;border:1px solid ${bd};background:${bg};border-radius:10px;font-size:12.5px;line-height:1.55">${html}</div>`;
@@ -11894,12 +11937,7 @@ function gRender(p, body){
       <b>${esc((G.ver&&((G.ver.title&&G.ver.title.trim())||G.ver.version_label))||"BOQ")}</b>
       <span style="color:var(--ink-soft)">${esc((G.ver&&G.ver.version_label)||"")}</span>
       ${G.ver&&G.ver.locked_at?`<span class="s2l-chip s2l-queued" style="animation:none;padding:1px 7px;font-size:10px">🔒 Locked</span>`:""}
-    </div>`:(vers.length>1?`<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:12px">
-      <span style="color:var(--ink-soft)">Version</span>
-      <select id="gVerPick" style="padding:6px 9px;border:1px solid var(--line-2);border-radius:8px;font-size:12px">
-        ${vers.map(v=>`<option value="${v.id}" ${String(v.id)===String(G.boqId)?"selected":""}>${esc(v.version_label||("v"+v.version))}${v.locked_at?" · locked":""}</option>`).join("")}
-      </select>
-    </div>`:"")}
+    </div>`:gOptionStrip()}
   <div class="gbar">
     <div class="gsub">
       <button data-g="est" class="${G.tab==='est'?'on':''}">Estimator</button>
@@ -11916,7 +11954,7 @@ function gRender(p, body){
       ${canWrite()&&gNeedsApproval()?`<span class="s2l-chip s2l-queued" style="animation:none;align-self:center" title="This BOQ must pass the LQS cost review and be approved before it can be shared with the client">⏳ LQS approval needed before sharing</span>`:''}
       ${canWrite()&&!gNeedsApproval()?`<button class="ghost" id="gSendProp" title="Email this proposal to the client from contact@lintelspace.com, BCC'ing the assigned team">📤 ${L.sentAt?'Resend':'Send'} proposal</button>`:''}
       ${canWrite()&&!L.locked&&!G.partnerBoq&&!gNeedsApproval()?`<button class="ghost" id="gFinal" title="Freeze this BOQ exactly as shared — then raise a new option for a different finish">🔒 Finalise &amp; lock</button>`:''}
-      ${(canWrite()||G.partnerBoq)&&L.locked?`<button class="ghost" id="gRevise" title="Copy this BOQ into a new, unlocked version — quote a different finish or a change-order while this one stays frozen">＋ New option</button>`:''}
+      ${(canWrite()||G.partnerBoq)&&G.boqId?`<button class="ghost" id="gRevise" title="Quote the same client a second way — e.g. laminate in one, acrylic in the other. Makes a separate quote (a copy or blank); this one stays as it is">＋ New option</button>`:''}
       <button class="ghost" id="gCsv">Export CSV</button>
       ${canWrite()?`<button class="ghost" id="gSiteBoq" title="Download, or WhatsApp to the project PM, a BOQ PDF with all prices, discounts and totals removed — scope, quantities and specs only">📋 Site BOQ (no prices)</button>`:''}
       ${canWrite()?`<button class="ghost" id="gRfq" title="Request vendor quotations — download this BOQ unpriced, import filled quotes to compare">📨 RFQ</button>`:''}
@@ -11944,6 +11982,22 @@ function gRender(p, body){
   if($("#gFinal")) $("#gFinal").onclick=()=>gFinaliseLock(p,body);
   if($("#gBackList")) $("#gBackList").onclick=()=>{ if(G.dirty&&G.boqId)gSave(p,true); gStopAutosave(); G.boqView="list"; pwBoq(p,body); };
   if($("#gVerPick")) $("#gVerPick").onchange=e=>{ G.openVersionId=e.target.value; gStopAutosave(); G.projectId?pwBoq(p,body):leadBoqGenerator(p,body); };
+  // OPTIONS-01: quote options strip (lead quotes)
+  body.querySelectorAll("[data-gopt]").forEach(b=>b.onclick=async()=>{
+    if(String(b.dataset.gopt)===String(G.boqId)) return;
+    if(G.dirty&&G.boqId&&gCanEdit()) await gSave(p,true);      // keep what was typed on the option being left
+    G.openVersionId=b.dataset.gopt; gStopAutosave();
+    await leadBoqGenerator(p,body); refreshLeadBoqFlow();
+  });
+  if($("#gOptNew")) $("#gOptNew").onclick=()=>gNewRevision(p,body);
+  if($("#gOptRename")) $("#gOptRename").onclick=async()=>{
+    const nm=prompt("Name of this quote option (it is printed on the quotation):", gOptName(G.ver)); if(nm===null) return;
+    const name=nm.trim(); if(!name) return toast("The option needs a name.");
+    const {data,error}=await sb.from("boq_versions").update({version_label:name}).eq("id",G.boqId).select("id");
+    if(error) return toast(error.message);
+    if(!data||!data.length) return toast("Couldn't rename — please sign in again and retry.");
+    G.ver.version_label=name; toast("Renamed"); gRender(p,body); refreshLeadBoqFlow();
+  };
   if($("#gCsv")) $("#gCsv").onclick=gExportCSV;
   if($("#gSiteBoq")) $("#gSiteBoq").onclick=()=>gSiteBoqPdf(p);
   if($("#gRfq")) $("#gRfq").onclick=()=>gRfqModal(p);
@@ -13528,34 +13582,83 @@ async function gListMarkFinal(p, versionId, versions, body){
   gBoqList(p,body,versions);
 }
 
-/* Copy the current BOQ into a fresh, unlocked option/revision (lead or project). */
+/* OPTIONS-01: make another quote option for the same client (lead or project) — a copy of
+   the quote on screen, or blank. Works on any quote: draft, under review, approved or locked. */
 async function gNewRevision(p, body){
   if(!(canWrite()||G.partnerBoq)||!G.boqId) return;
-  const src=G.ver||{};
-  if(!confirm("Create a new BOQ option?\n\nIt copies this BOQ's line items into a new version that starts unlocked — change finishes or rates there while the version the client already has stays untouched.")) return;
-  const label=prompt("Name this option (shown on the quotation), e.g. Option B — Acrylic finish. Leave blank for an automatic version label:","");
-  const id=await newBoqFor(G.projectId?{project_id:G.projectId,title:p.name}:{lead_id:G.leadId,title:p.name});
-  if(!id) return toast("Could not create the revision");
-  await sb.from("boq_versions").update({
-    client_name:src.client_name,client_phone:src.client_phone,client_email:src.client_email,
-    project_name:src.project_name,property:src.property,
-    consultant:src.consultant,consultant_phone:src.consultant_phone,
-    quote_date:new Date().toISOString().slice(0,10),
-    stream_settings:src.stream_settings||{},
-    ...(label&&label.trim()?{version_label:label.trim()}:{})
-  }).eq("id",id);
-  const {data:srcItems}=await sb.from("boq_items").select("*").eq("boq_version_id",src.id);
-  if(srcItems&&srcItems.length){
-    // `amount` is a GENERATED column (qty*rate) — Postgres rejects any inserted value,
-    // so it must be stripped from the copy (as must the source row id).
-    const copies=srcItems.map(r=>{ const c={...r}; delete c.id; delete c.amount; c.boq_version_id=id; return c; });
-    const {error:cErr}=await sb.from("boq_items").insert(copies);
-    if(cErr){ toast("Could not copy the BOQ items: "+cErr.message); return; }
-  }
-  gLogActivity(p,"New BOQ option created from "+(src.version_label||("v"+src.version)));
-  G.openVersionId=id; G.boqView="sheet"; gStopAutosave();
-  toast("New option created — this one is editable");
-  if(G.projectId) pwBoq(p,body); else leadBoqGenerator(p,body);
+  const src=G.ver||{}, n=(G.versions||[]).length||1;
+  const letter=i=>String.fromCharCode(65+Math.min(Math.max(i,0),25));
+  const canNameCur=!src.locked_at && gOptAuto(src) && (canWrite()||gPartnerOwns(src));
+  const radio="display:flex;gap:8px;align-items:flex-start;font-weight:400;text-transform:none;letter-spacing:0;font-size:13px;color:var(--ink);margin:6px 0;cursor:pointer";
+  openModal(`
+    <div class="modal-h">New quote option</div>
+    <div class="modal-b">
+      <div class="banner">Quote the same client a second way — for example a <b>laminate</b> kitchen in one quote and <b>acrylic</b> in the other. The new option is a separate quote; the one you are on stays exactly as it is.</div>
+      ${canNameCur
+        ?`<div class="field"><label>Name the quote you are on</label><input id="opt_cur" value="${esc("Option "+letter(n-1)+" — ")}" placeholder="e.g. Option A — Laminate kitchen"></div>`
+        :`<div class="field"><label>The quote you are on</label><div><b>${esc(gOptName(src))}</b>${Number(src.total)?" · "+fmt(Number(src.total)):""}</div></div>`}
+      <div class="field"><label>Name the new option</label><input id="opt_new" value="${esc("Option "+letter(n)+" — ")}" placeholder="e.g. Option B — Acrylic kitchen"></div>
+      <div class="field"><label>Start the new option from</label>
+        <label style="${radio}"><input type="radio" name="opt_mode" value="copy" checked style="width:auto;margin-top:3px"> <span><b>A copy of this quote</b> — every room and item comes across; change only the finish that differs</span></label>
+        <label style="${radio}"><input type="radio" name="opt_mode" value="blank" style="width:auto;margin-top:3px"> <span><b>A blank quote</b> — same client details, no items</span></label>
+      </div>
+      <div style="font-size:12px;color:var(--ink-soft);line-height:1.55">The option name is printed on the quotation. Each option is its own quote — its own LQS review and approval, its own PDF and proposal. ${G.projectId?"The project's locked contract BOQ is not affected.":"When the client decides, <b>Convert to project</b> asks which option they accepted."}</div>
+    </div>
+    <div class="modal-f"><button class="ghost" onclick="closeModal()">Cancel</button><button class="primary" id="opt_go">Create option →</button></div>`);
+  const nameEl=$("#opt_new"); if(nameEl){ nameEl.focus(); try{ nameEl.setSelectionRange(nameEl.value.length,nameEl.value.length); }catch(_){} }
+  $("#opt_go").onclick=async()=>{
+    if(gNewRevision._busy) return;
+    gNewRevision._busy=true;
+    const btn=$("#opt_go"); btn.disabled=true; btn.textContent="Creating…";
+    const fail=m=>{ gNewRevision._busy=false; if(btn&&document.body.contains(btn)){ btn.disabled=false; btn.textContent="Create option →"; }
+      if(gCanEdit()&&G.bodyEl&&document.body.contains(G.bodyEl)) gStartAutosave(p); if(m) toast(m); };
+    try{
+      const newName=gOptClean($("#opt_new").value), curName=$("#opt_cur")?gOptClean($("#opt_cur").value):"";
+      const copy=((document.querySelector('input[name="opt_mode"]:checked')||{}).value)!=="blank";
+      if(!newName) return fail("Give the new option a name — e.g. Option B — Acrylic kitchen.");
+      const taken=(G.versions||[]).some(v=>String(v.id)!==String(src.id) && gOptName(v).toLowerCase()===newName.toLowerCase());
+      if(taken || (curName||gOptName(src)).toLowerCase()===newName.toLowerCase()) return fail("Another option already has that name — give this one a different name.");
+      // whatever was typed on this quote must be in the database before it is copied
+      gStopAutosave();
+      for(let i=0;i<30&&G._saving;i++) await new Promise(r=>setTimeout(r,150));
+      if(G.dirty&&gCanEdit()){ const ok=await gSave(p,true); if(!ok) return fail("Couldn't save this quote first — check the connection and try again."); }
+      if(curName && curName!==src.version_label){
+        const {data:rn,error:rnErr}=await sb.from("boq_versions").update({version_label:curName}).eq("id",src.id).select("id");
+        if(rnErr||!rn||!rn.length) return fail("Couldn't name this quote: "+((rnErr&&rnErr.message)||"not saved — please sign in again"));
+        src.version_label=curName;
+      }
+      const seedTitle=(src.title&&src.title.trim())||p.name;
+      const id=await newBoqFor(G.projectId?{project_id:G.projectId,title:seedTitle}:{lead_id:G.leadId,title:seedTitle});
+      if(!id) return fail();                                      // newBoqFor has already said why
+      const {data:fresh}=await sb.from("boq_versions").select("*").eq("id",src.id).single();
+      const f=fresh||src;
+      const upd={ client_name:f.client_name, client_phone:f.client_phone, client_email:f.client_email,
+        project_name:f.project_name, property:f.property, consultant:f.consultant, consultant_phone:f.consultant_phone,
+        quote_date:new Date().toISOString().slice(0,10), version_label:newName };
+      if(copy){ upd.stream_settings=f.stream_settings||{}; upd.total=f.total; upd.total_ex_gst=f.total_ex_gst; }
+      const {error:uErr}=await sb.from("boq_versions").update(upd).eq("id",id);
+      if(uErr) toast("The option was created, but its details could not be filled in: "+uErr.message);
+      let copied=true;
+      if(copy){
+        const {data:srcItems,error:rErr}=await sb.from("boq_items").select("*").eq("boq_version_id",src.id).order("sort_idx");
+        if(rErr) copied=false;
+        else if(srcItems&&srcItems.length){
+          // `amount` is a GENERATED column (qty*rate) — Postgres rejects any inserted value,
+          // so it must be stripped from the copy (as must the source row id).
+          const copies=srcItems.map(r=>{ const c={...r}; delete c.id; delete c.amount; c.boq_version_id=id; return c; });
+          const {error:cErr}=await sb.from("boq_items").insert(copies);
+          if(cErr){ copied=false; await sb.from("boq_versions").update({total:null,total_ex_gst:null}).eq("id",id); toast("The option was created, but the items could not be copied: "+cErr.message); }
+        }
+      }
+      gLogActivity(p,"New quote option “"+newName+"” created"+(copy&&copied?" as a copy of “"+gOptName(src)+"”":""));
+      if(typeof invalidateLeadsCache==="function") invalidateLeadsCache();
+      gNewRevision._busy=false; closeModal();
+      G.openVersionId=id; G.boqView="sheet"; G.dirty=false;
+      if(copy&&copied) toast("“"+newName+"” created — change the finish here; the other quote is untouched");
+      else if(!copy) toast("“"+newName+"” created — blank quote");
+      if(G.projectId) pwBoq(p,body); else { await leadBoqGenerator(p,body); refreshLeadBoqFlow(); }
+    }catch(e){ fail((e&&e.message)||String(e)); }
+  };
 }
 function $$(s){ return Array.from(document.querySelectorAll(s)); }
 
@@ -13569,6 +13672,12 @@ function $$(s){ return Array.from(document.querySelectorAll(s)); }
    as an instruction ("do X to get Y"), not a changelog line. */
 const WN_KEY="lsa_seen_build";
 const WHATS_NEW=[
+  {build:"b134",date:"5 Dec 2026",title:"Two quote options for one client — laminate in one, acrylic in the other",points:[
+    "Open the client's quote and press <b>＋ New option</b> (in the BOQ bar, or in the new <b>Quote options</b> strip on a lead). You no longer have to finalise &amp; lock the first quote before making a second one.",
+    "Name both — e.g. <b>Option A — Laminate kitchen</b> and <b>Option B — Acrylic kitchen</b> — and start the new one from <b>a copy of this quote</b>. Every room and item comes across; change only the shutters / finish that differ. The first quote is not touched.",
+    "On a lead, the <b>Quote options</b> strip shows every option with its value — tap one to switch, <b>✎ rename</b> to rename. The option name is printed on the quotation.",
+    "Each option is its own quote: its own <b>LQS review and approval</b>, its own PDF and proposal. Send the client both.",
+    "When the client decides, <b>Convert to project</b> asks <b>which quote the client accepted</b> — that one becomes the locked contract BOQ; the other stays on the lead for the record."]},
   {build:"b122",date:"1 Dec 2026",title:"Production desk — modular sign-off to factory dispatch, tracked end to end",points:[
     "Open a project → <b>Site → Production</b>. Once the client has approved the modular sign-off (Studio → Design → Ask client to approve), press <b>▶ Send to production</b>: Amit and Akshay are emailed and WhatsApped that the project is ready.",
     "Amit / Akshay open the order, pick the <b>factory</b> and the <b>expected dispatch date</b> and press <b>Release for cutlist</b>. The factory gets its private <b>factory desk</b> link (factory.html) by WhatsApp and email — no login.",
@@ -15927,7 +16036,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b133 · 5 Dec 2026";
+const APP_BUILD = "b134 · 5 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
