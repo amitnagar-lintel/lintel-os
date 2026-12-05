@@ -11795,7 +11795,33 @@ function gIsPartnerBoq(v){ v=v||G.ver||{}; return PROFILE_ROLES[v.created_by]===
 const LQS_CUTOFF=new Date("2026-12-01T00:00:00+05:30");  // LQS gate applies to BOQs created on/after this; older ones are exempt (Amit, 1 Dec 2026)
 function gNeedsApproval(v){ v=v||G.ver||{}; return !v.locked_at && gReviewStatus(v)!=="approved" && new Date(v.created_at||0) >= LQS_CUTOFF; }  // LQS-01: every unlocked BOQ created on/after 1 Dec needs review+approval before client submission
 function gCanApprove(p){ return canWrite() && (isAdminLevel() || (p&&p.consultant_id&&String(p.consultant_id)===String(myTeamId()))); }
-function gCanEdit(){ return (canWrite()||gPartnerCanEdit(G.ver)) && (!gLocked() || isBoqAdmin()); }
+/* LQS-04 (5 Dec 2026): four-eyes approval + freeze. A gated BOQ (created on/after the
+   LQS cut-off) is frozen while submitted / approved; whoever submitted it can't approve
+   it, and nobody can approve before the LQS verdict for THIS submission exists. Postgres
+   enforces all of it (boq_versions_review_guard + boq_items_lock_guard); these helpers
+   only keep the screen honest and avoid doomed round-trips. */
+function gLqsGated(v){ v=v||G.ver||{}; return new Date(v.created_at||0) >= LQS_CUTOFF; }
+function gReviewFrozen(v){ v=v||G.ver||{}; return !v.locked_at && gLqsGated(v) && ["submitted","approved","edit_requested"].includes(gReviewStatus(v)); }
+function gApproveBlock(v){ v=v||G.ver||{}; if(!gLqsGated(v)) return ""; if(me&&String(v.submitted_by||"")===String(me.id)) return "self"; return v.lqs_reviewed_at?"":"noreview"; }
+function gCanReopen(v){ v=v||G.ver||{}; return canWrite() && !G.partnerBoq && gReviewFrozen(v) && ["submitted","approved"].includes(gReviewStatus(v)); }
+function gCanEdit(){ return (canWrite()||gPartnerCanEdit(G.ver)) && (!gLocked() || isBoqAdmin()) && !gReviewFrozen(); }
+function gReviewBtns(p, L){
+  const rs=gReviewStatus(), rv=G.ver||{}; let h="";
+  if(rs==="submitted"&&!L.locked&&(gIsPartnerBoq()?gCanApprove(p):isAdminLevel())){
+    const ab=gApproveBlock();
+    h+= ab==="self" ? `<span class="s2l-chip s2l-queued" style="animation:none;align-self:center" title="Whoever submits a BOQ can't approve it — another admin or the sales head has to">🙋 You submitted this — another approver must approve</span>`
+      : ab==="noreview" ? `<button class="ghost" id="gRevRefresh" title="A BOQ can be approved only once the LQS cost review for this submission is in. Tap to check again.">⏳ Waiting for LQS review · refresh</button>`
+      : `<button class="primary" id="gApprove" title="Approve this BOQ after the LQS review — it can then be shared with the client">✅ Approve</button>`;
+    h+=`<button class="ghost" id="gReturn" title="Send it back to the consultant with a note">↩ Send back</button>`;
+  }
+  if(rs==="submitted"&&gReviewFrozen()&&canWrite()&&!rv.lqs_reviewed_at){
+    if(G._lqsRunning&&String(G._lqsRunning)===String(G.boqId)) h+=`<span class="s2l-chip s2l-queued" style="align-self:center">⏳ LQS review running…</span>`;
+    else if(String(G._lqsFailed||"")===String(G.boqId) || Date.now()-new Date(rv.submitted_at||0).getTime()>180000)
+      h+=`<button class="ghost" id="gRerun" title="The LQS cost review hasn't come back for this submission — run it again">↻ Run LQS review</button>`;
+  }
+  if(gCanReopen()) h+=`<button class="ghost" id="gReopen" title="${rs==="approved"?"Withdraw the approval so the BOQ can be edited — it then goes through the LQS review and approval again":"Withdraw this BOQ from review so it can be edited, then submit it again"}">✏️ Reopen to edit</button>`;
+  return h;
+}
 
 function gLockBanner(){
   const L=gLockInfo();
@@ -11824,12 +11850,19 @@ function gLockBanner(){
   if(L.locked && isBoqAdmin())
     return box("#FBF5E6","#D4B06A",`🔓 <b>Locked BOQ — you are editing as admin.</b> Frozen ${esc(when)} (${esc(why)})${sent}. Changes are recorded against your name.`);
   const lqv=(G.ver||{}).lqs_verdict;
+  if(gReviewFrozen() && !gIsPartnerBoq()){
+    const swho=PROFILE_NAMES[rv.submitted_by]||"the consultant";
+    if(rs==="approved")
+      return box("#EAF3EC","#9CC5A6",`✅ <b>Approved</b> by ${esc(rwho)} on ${esc(rdt(rv.reviewed_at))}${lqv?` · LQS review: ${lqv==="looks_good"?"looks good":"needs revision"}`:""}. It can be shared with the client and is <b>frozen</b>.${canWrite()?" To change anything press <b>✏️ Reopen to edit</b> — that withdraws the approval and the BOQ goes through the LQS review again.":""}`);
+    if(rs==="submitted" && !rv.lqs_reviewed_at)
+      return box("#FBF5E6","#D4B06A",`⏳ <b>Submitted for LQS review</b> by ${esc(swho)} on ${esc(rdt(rv.submitted_at))}. The cost review usually comes back in about a minute — its comments appear here and by email. The BOQ is <b>frozen</b> meanwhile and can't be approved until the review is in.`);
+  }
   if(lqv && rs!=="approved" && !L.locked){
     const good=lqv==="looks_good"; const ff=(G.ver.lqs_findings||[]);
     return box(good?"#EAF3EC":"#FBF5E6", good?"#9CC5A6":"#D4B06A",
       `${good?"✅":"✍️"} <b>LQS cost review — ${good?"looks good":"needs revision"}.</b> ${esc(G.ver.lqs_summary||"")}`
       + (ff.length?`<ul style="margin:8px 0 2px;padding-left:18px">${ff.slice(0,10).map(x=>`<li style="margin-bottom:3px"><b style="font-size:9px;text-transform:uppercase;color:${x.severity==='high'?'#B4453A':x.severity==='medium'?'#C08A2E':'#6B7280'}">${esc(x.severity||'')}</b> ${esc(x.item?x.item+' — ':'')}${esc(x.finding)} <i style="color:#3C7A4E">→ ${esc(x.recommendation)}</i></li>`).join("")}</ul>`:"")
-      + `<div style="margin-top:6px;color:var(--ink-soft);font-size:11.5px">Full comments emailed to the consultant (cc Amit, Rafiya, Akshay). ${rs==='submitted'?'An approver must approve before this goes to the client.':'Fix &amp; resubmit, then an approver signs off.'}</div>`);
+      + `<div style="margin-top:6px;color:var(--ink-soft);font-size:11.5px">Full comments emailed to the consultant (cc Amit, Rafiya, Akshay). ${rs==='submitted'?(gReviewFrozen()?'An approver other than '+esc(PROFILE_NAMES[rv.submitted_by]||'the submitter')+' must approve before this goes to the client. The BOQ is frozen — to act on the comments press <b>✏️ Reopen to edit</b> (or an approver sends it back), then submit again.':'An approver must approve before this goes to the client.'):'Fix &amp; resubmit, then an approver signs off.'}</div>`);
   }
   if(L.sentAt)
     return box("#EAF0F6","#A9C2DA",`📤 <b>Proposal emailed to the client on ${esc(new Date(L.sentAt).toLocaleDateString("en-IN",{day:"2-digit",month:"short",year:"numeric"}))}.</b> This BOQ locks automatically once the lead converts or a payment is received.`);
@@ -11877,12 +11910,12 @@ function gRender(p, body){
     <div class="gact">
       ${ro?'':`<button class="ghost" id="gSave">Save now</button>`}
       ${((((G.partnerBoq&&gPartnerCanEdit(G.ver))||(canWrite()&&!G.partnerBoq&&["none","returned"].includes(gReviewStatus())&&gNeedsApproval()))&&!L.locked))?`<button class="primary" id="gSubmit" title="Submit this BOQ to the LQS cost review — it audits the BOQ and emails comments; a human then approves before it can go to the client">📨 Submit for LQS review</button>`:''}
-      ${(gReviewStatus()==="submitted"&&!L.locked&&(gIsPartnerBoq()?gCanApprove(p):isAdminLevel()))?`<button class="primary" id="gApprove" title="Approve this BOQ after the LQS review — it can then be shared with the client">✅ Approve</button><button class="ghost" id="gReturn" title="Send it back to the consultant with a note">↩ Send back</button>`:''}
+      ${gReviewBtns(p,L)}
       ${(G.partnerBoq&&gPartnerOwns(G.ver)&&gReviewStatus()==="approved"&&!L.locked)?`<button class="ghost" id="gReqEdit" title="Ask the design consultant to reopen this approved BOQ so you can edit it">✏️ Request edit</button>`:''}
       ${(gCanApprove(p)&&gIsPartnerBoq()&&gReviewStatus()==="edit_requested")?`<button class="primary" id="gEditOk" title="Reopen this BOQ for the design partner to edit">✅ Approve edit</button><button class="ghost" id="gEditNo" title="Decline — keep the BOQ approved">✖ Decline</button>`:''}
       ${canWrite()&&gNeedsApproval()?`<span class="s2l-chip s2l-queued" style="animation:none;align-self:center" title="This BOQ must pass the LQS cost review and be approved before it can be shared with the client">⏳ LQS approval needed before sharing</span>`:''}
       ${canWrite()&&!gNeedsApproval()?`<button class="ghost" id="gSendProp" title="Email this proposal to the client from contact@lintelspace.com, BCC'ing the assigned team">📤 ${L.sentAt?'Resend':'Send'} proposal</button>`:''}
-      ${!ro&&!L.locked&&!G.partnerBoq&&!gNeedsApproval()?`<button class="ghost" id="gFinal" title="Freeze this BOQ exactly as shared — then raise a new option for a different finish">🔒 Finalise &amp; lock</button>`:''}
+      ${canWrite()&&!L.locked&&!G.partnerBoq&&!gNeedsApproval()?`<button class="ghost" id="gFinal" title="Freeze this BOQ exactly as shared — then raise a new option for a different finish">🔒 Finalise &amp; lock</button>`:''}
       ${(canWrite()||G.partnerBoq)&&L.locked?`<button class="ghost" id="gRevise" title="Copy this BOQ into a new, unlocked version — quote a different finish or a change-order while this one stays frozen">＋ New option</button>`:''}
       <button class="ghost" id="gCsv">Export CSV</button>
       ${canWrite()?`<button class="ghost" id="gSiteBoq" title="Download, or WhatsApp to the project PM, a BOQ PDF with all prices, discounts and totals removed — scope, quantities and specs only">📋 Site BOQ (no prices)</button>`:''}
@@ -11901,6 +11934,9 @@ function gRender(p, body){
   if($("#gSubmit")) $("#gSubmit").onclick=()=>gReviewAction(p,body,"submitted");
   if($("#gApprove")) $("#gApprove").onclick=()=>gReviewAction(p,body,"approved");
   if($("#gReturn")) $("#gReturn").onclick=()=>gReviewAction(p,body,"returned");
+  if($("#gRevRefresh")) $("#gRevRefresh").onclick=async()=>{ await gRefreshReview(); gRender(p,body); if(gReviewStatus()==="submitted"&&gApproveBlock()==="noreview") toast("No LQS review yet for this submission."); };
+  if($("#gRerun")) $("#gRerun").onclick=()=>gRunLqs(p,body,true);
+  if($("#gReopen")) $("#gReopen").onclick=()=>gReviewAction(p,body,"reopened");
   if($("#gReqEdit")) $("#gReqEdit").onclick=()=>gReviewAction(p,body,"edit_requested");
   if($("#gEditOk")) $("#gEditOk").onclick=()=>gReviewAction(p,body,"edit_approved");
   if($("#gEditNo")) $("#gEditNo").onclick=()=>gReviewAction(p,body,"edit_declined");
@@ -13283,6 +13319,34 @@ function gClientEmail(p){
     .map(x=>String(x||"").trim()).find(x=>x) || "";
   return (raw.split(/[\s,;]+/).find(e=>/.+@.+\..+/.test(e)) || "").trim();
 }
+/* LQS-04: re-read the review fields of the open BOQ (someone else may have submitted,
+   reviewed or approved it since this screen loaded). */
+async function gRefreshReview(){
+  if(!G.boqId||!G.ver) return null;
+  const {data}=await sb.from("boq_versions").select("review_status,submitted_by,submitted_at,reviewed_by,reviewed_at,review_note,lqs_verdict,lqs_summary,lqs_findings,lqs_reviewed_at").eq("id",G.boqId).maybeSingle();
+  if(data&&G.ver&&String(G.ver.id)===String(G.boqId)){
+    Object.assign(G.ver,data);
+    const gv=(G.versions||[]).find(x=>String(x.id)===String(G.boqId)); if(gv) gv.review_status=data.review_status;
+  }
+  return data||null;
+}
+/* LQS-01/04: run the AI cost review for the open BOQ — it audits the BOQ, emails the
+   comments and stores the verdict. A BOQ can't be approved until this has come back. */
+function gRunLqs(p, body, manual){
+  const id=G.boqId; if(!id||String(G._lqsRunning||"")===String(id)) return;
+  G._lqsRunning=id; G._lqsFailed=null;
+  const here=()=>G.ver&&String(G.ver.id)===String(id)&&String(G.boqId)===String(id)&&G.bodyEl===body&&document.body.contains(body);
+  const fail=()=>{ G._lqsRunning=null; G._lqsFailed=id; toast("The LQS review didn't complete. Press ↻ Run LQS review to try again — the BOQ can't be approved without it.",9000); if(here()) gRender(p,body); };
+  if(manual) toast("LQS cost review running — about a minute…",5000);
+  try{ if(here()) gRender(p,body); }catch(_){}   // show the "review running" chip
+  sb.functions.invoke("lqs-review",{body:{boq_version_id:id}}).then(({data,error})=>{
+    if(error||!(data&&data.ok)) return fail();
+    G._lqsRunning=null;
+    if(G.ver&&String(G.ver.id)===String(id)) Object.assign(G.ver,{lqs_verdict:data.verdict,lqs_summary:data.summary,lqs_findings:data.findings,lqs_reviewed_at:new Date().toISOString()});
+    toast("LQS review: "+(data.verdict==="looks_good"?"looks good ✅":"needs revision ✍️")+" — comments emailed (cc Amit, Rafiya, Akshay)",7000);
+    try{ if(here()) gRender(p,body); }catch(_){}
+  },fail);
+}
 /* PARTNER-07: submit / approve / send back a design partner's BOQ. */
 async function gReviewAction(p, body, next){
   const v=G.ver||{}; if(!G.boqId) return;
@@ -13308,10 +13372,29 @@ async function gReviewAction(p, body, next){
     return gRender(p,body);
   }
 
+  // LQS-04: reopen a submitted / approved BOQ for editing. Approval (if any) is withdrawn;
+  // it has to be submitted, reviewed and approved again before it can go to the client.
+  if(next==="reopened"){
+    if(!gCanReopen(v)) return;
+    const was=gReviewStatus(v);
+    if(!confirm(was==="approved"
+      ? `Reopen "${nm}" to edit?\n\nIts approval is withdrawn. After your changes it has to go through the LQS review and be approved again before it can be shared with the client.`
+      : `Withdraw "${nm}" from the LQS review to edit it?\n\nSubmit it again when your changes are done.`)) return;
+    try{ await gEnsureSession(); }catch(e){ gSessionLost(); return; }
+    const rp={review_status:"none",reviewed_by:null,reviewed_at:null,review_note:null};
+    const {data:ru,error:rErr}=await sb.from("boq_versions").update(rp).eq("id",G.boqId).select("id,review_status");
+    if(rErr) return toast(rErr.message);
+    if(!ru||!ru.length){ gSessionLost(); return toast("Not saved — the database did not accept the change (session expired or no rights on this BOQ). Reload and try again.", 9000); }
+    Object.assign(v,rp); if(G.versions){ const gv=G.versions.find(x=>String(x.id)===String(G.boqId)); if(gv) Object.assign(gv,rp); }
+    gLogActivity(p,`BOQ "${nm}" reopened for editing by ${myName||"staff"} (was ${was==="approved"?"approved — approval withdrawn":"under LQS review"})`);
+    toast(was==="approved"?"Reopened — approval withdrawn. Submit it again after your changes.":"Reopened for editing");
+    return gRender(p,body);
+  }
+
   let patch={review_status:next}, note=null, msg="";
   if(next==="submitted"){
     if(!(gPartnerCanEdit(v)||(canWrite()&&!G.partnerBoq&&["none","returned"].includes(gReviewStatus(v))&&!v.locked_at))) return;
-    if(!confirm(`Submit "${nm}" for LQS cost review?\n\nThe LQS audits the BOQ and emails comments (to you, cc Amit/Rafiya/Akshay); a human then approves before it can go to the client. You won't be able to edit it until it is approved or sent back.`)) return;
+    if(!confirm(`Submit "${nm}" for LQS cost review?\n\nThe LQS audits the BOQ and emails comments (to you, cc Amit/Rafiya/Akshay); someone other than you (an admin or the sales head) then approves before it can go to the client. The BOQ is frozen while it is under review — use "Reopen to edit" if you need to change it.`)) return;
     if(typeof gStopAutosave==="function") gStopAutosave();
     let saved=false; try{ saved=await gSave(p,true); }catch(e){ saved=false; }
     if(!saved) return toast("Not submitted — the BOQ could not be saved first. Reload the page, sign in again and try once more.", 8000);
@@ -13319,10 +13402,21 @@ async function gReviewAction(p, body, next){
     msg=`BOQ "${nm}" submitted for approval to ${cons} by ${myName||"design partner"}`;
   }else{
     if(!gCanApprove(p)) return toast("Only the project's design consultant (or an admin) can review this BOQ.");
+    let lqNote="";
+    if(next==="approved"&&gLqsGated(v)){
+      try{ await gRefreshReview(); }catch(_){}
+      if(gReviewStatus(v)!=="submitted"){ toast("This BOQ is no longer waiting for approval."); return gRender(p,body); }
+      const ab=gApproveBlock(v);
+      if(ab==="self") return toast("You submitted this BOQ, so another approver (an admin or the sales head) has to approve it.",7000);
+      if(ab==="noreview"){ gRender(p,body); return toast("The LQS cost review hasn't come back for this submission yet. Wait for it (or press ↻ Run LQS review), then approve.",8000); }
+      const nf=(v.lqs_findings||[]).length;
+      lqNote = v.lqs_verdict==="looks_good" ? "\n\nLQS review: looks good."
+             : `\n\n⚠ LQS review: NEEDS REVISION (${nf} comment${nf===1?"":"s"}). Approving means you accept the BOQ as it stands.`;
+    }
     if(next==="returned"){ note=prompt("What should the design partner change?"); if(note===null) return; }
     else if(next==="edit_declined"){ note=prompt("Decline the edit request?\n\nOptional note to the design partner:",""); if(note===null) return; }
     else if(next==="edit_approved"){ if(!confirm(`Reopen "${nm}" for ${PROFILE_NAMES[v.edit_requested_by]||"the design partner"} to edit?\n\nIt leaves 'approved' and can't be shared with the client until re-approved.`)) return; }
-    else if(!confirm(`Approve "${nm}"? It can then be shared with the client.`)) return;
+    else if(!confirm(`Approve "${nm}"? It can then be shared with the client.${lqNote}`)) return;
     patch.review_status = next==="edit_approved" ? "returned" : next==="edit_declined" ? "approved" : next;
     patch=Object.assign(patch,{reviewed_by:me.id,reviewed_at:new Date().toISOString(),review_note:note||null});
     msg = next==="approved" ? `BOQ "${nm}" approved by ${myName||"consultant"}`
@@ -13335,21 +13429,12 @@ async function gReviewAction(p, body, next){
   if(error) return toast(error.message);
   if(!upd||!upd.length){ gSessionLost(); return toast("Not saved — the database did not accept the change (session expired or no rights on this BOQ). Reload and try again.", 9000); }
   Object.assign(v,patch); if(G.versions){ const gv=G.versions.find(x=>String(x.id)===String(G.boqId)); if(gv) Object.assign(gv,patch); }
+  if(next==="submitted") Object.assign(v,{lqs_verdict:null,lqs_summary:null,lqs_findings:null,lqs_reviewed_at:null});  // a new submission starts a new review (the database clears these too)
   gLogActivity(p,msg);
   notify(next);
   toast(next==="submitted"?"Submitted — LQS cost review running…":next==="approved"?"Approved":next==="returned"?"Sent back":next==="edit_approved"?"Reopened for editing":"Edit request declined");
   gRender(p,body);
-  if(next==="submitted"){
-    // LQS-01: fire the AI cost review — audits the BOQ, emails comments, stores the verdict
-    sb.functions.invoke("lqs-review",{body:{boq_version_id:G.boqId}}).then(({data,error})=>{
-      if(error){ toast("LQS review couldn't run automatically — an approver can still review manually",7000); return; }
-      if(data&&data.ok){
-        if(G.ver&&String(G.ver.id)===String(G.boqId)) Object.assign(G.ver,{lqs_verdict:data.verdict,lqs_summary:data.summary,lqs_findings:data.findings});
-        toast("LQS review: "+(data.verdict==="looks_good"?"looks good ✅":"needs revision ✍️")+" — comments emailed (cc Amit, Rafiya, Akshay)",7000);
-        gRender(p,body);
-      }
-    }).catch(()=>{});
-  }
+  if(next==="submitted") gRunLqs(p,body);   // LQS-01: fire the AI cost review
 }
 async function gSendProposal(p, body){
   if(!canWrite()||!G.boqId) return;
@@ -15099,8 +15184,10 @@ async function gSave(p, silent){
   // doomed round-trips — especially from the 5s autosave.
   if(!gCanEdit()){
     gStopAutosave();
-    if(!silent) toast("This BOQ is locked — only Amit can edit it. Use “New revision” to quote changes.");
-    return;
+    if(!silent) toast(gReviewFrozen()
+      ? "This BOQ is "+(gReviewStatus()==="approved"?"approved":"under LQS review")+" and frozen — press ✏️ Reopen to edit to change it."
+      : "This BOQ is locked — only Amit can edit it. Use “New revision” to quote changes.");
+    return false;
   }
   if(G._saving) return false; // prevent overlapping saves
   G._saving=true;
@@ -15158,8 +15245,10 @@ async function gSave(p, silent){
     const locked=/BOQ_LOCKED/.test(em);
     const session=/SESSION_EXPIRED|NOT_WRITTEN|row-level security|JWT|401/i.test(em);
     if(session){ gSessionLost(); return false; }
+    const frozen=/and frozen\./.test(em);   // LQS-04: submitted / approved elsewhere since this screen loaded
     const msg=locked?"BOQ is locked — only Amit can edit it":(em||"error");
-    if(locked) gStopAutosave();
+    if(locked||frozen) gStopAutosave();
+    if(frozen){ gRefreshReview().then(()=>{ if(G.bodyEl&&document.body.contains(G.bodyEl)) gRender(p,G.bodyEl); }).catch(()=>{}); }
     const ind=$("#g-autosave"); if(ind){ ind.textContent="⚠ Not saved — "+msg; ind.style.color="#d9534f"; }
     if(!silent) toast(locked?msg+". Use “New revision” to quote changes.":("Save failed: "+msg));
     return false;
@@ -15838,7 +15927,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b132 · 2 Dec 2026";
+const APP_BUILD = "b133 · 5 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
