@@ -1520,6 +1520,7 @@ function s2lSpendDialog(cpm){
 if (!cfgOk) { $("#cfgWarn").style.display="block"; }
 else {
   sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+  window.audit=function(event,area,entity,entity_id,meta){ try{ sb.rpc("audit_log_event",{p_event:event,p_area:area||null,p_entity:entity||null,p_entity_id:(entity_id!=null?String(entity_id):null),p_meta:meta||{}}).then(function(){},function(){}); }catch(_){} };
   const showErr = (m) => { const e=$("#loginErr"); if(e){ e.style.display="block"; e.textContent=m; } };
   const resetBtn = () => { const b=$("#signinBtn"); if(b){ b.disabled=false; b.textContent="Sign in"; } };
   let entered = false;
@@ -1589,6 +1590,7 @@ async function enter(session){
     prof = (_pr && _pr.data) || null;
     myRole = prof?.role || "interior_designer";
     myName = prof?.full_name || email.split("@")[0];
+    try{ audit("login","auth",null,null,{role:myRole}); }catch(_){}
     myAvatar = (me.user_metadata && me.user_metadata.avatar_url) || "";
     myPhone = (_tr && _tr.data && _tr.data[0] && _tr.data[0].phone) || "";
     $("#login").style.display="none";
@@ -1603,7 +1605,7 @@ async function enter(session){
     document.querySelectorAll("nav.tabs button").forEach(b=>{
       if(b.dataset.external) return;
       b.onclick=()=>{ document.querySelectorAll("nav.tabs button").forEach(x=>x.classList.remove("active"));
-        b.classList.add("active"); activeLead=null; activeProject=null; if(typeof gStopAutosave==="function")gStopAutosave(); render(b.dataset.view); };
+        b.classList.add("active"); activeLead=null; activeProject=null; if(typeof gStopAutosave==="function")gStopAutosave(); try{ audit("page_view",b.dataset.view); }catch(_){} render(b.dataset.view); };
     });
     await vaultLoadMode();
     osRestoreRoute();
@@ -1873,6 +1875,23 @@ async function renderLeadVaultCard(){
     :`<div class="empty" style="padding:10px 0">No leads in the last 90 days.</div>`);
   host.innerHTML=`${week}<div class="sec-label" style="margin:14px 0 6px">Leak radar <span style="font-weight:400;color:var(--ink-soft);font-size:12px">— who loses leads fast, who looks at numbers most</span></div>${radarHtml}`;
   host.querySelectorAll("[data-radar]").forEach(tr=>tr.onclick=()=>{ leadFilters.owner=String(tr.dataset.radar); leadFilters.avail="all"; gotoTab("leads"); });
+}
+// Founder dashboard: in-app activity — who used the OS, what they opened/exported (AUDIT-01).
+// In-app only: this is use of Lintel OS itself, not general web browsing.
+async function renderActivityCard(){
+  const host=$("#dashActivityBody"); if(!host||!isAdminLevel()) return;
+  if(typeof loadProfileNames==="function" && !Object.keys(PROFILE_NAMES||{}).length) await loadProfileNames();
+  const since=new Date(Date.now()-7*86400000).toISOString();
+  const {data,error}=await sb.from("audit_log").select("actor,event,area,entity,entity_id,created_at").gte("created_at",since).order("created_at",{ascending:false}).limit(5000);
+  if(error){ host.innerHTML=`<div class="empty" style="padding:10px 0">${esc(error.message)}</div>`; return; }
+  const by={};
+  (data||[]).forEach(r=>{ const k=r.actor||"?"; const o=by[k]=by[k]||{logins:0,views:0,opens:0,exports:0,last:null,areas:{}};
+    if(r.event==="login")o.logins++; else if(r.event==="page_view"){o.views++; if(r.area)o.areas[r.area]=(o.areas[r.area]||0)+1;} else if(r.event==="record_open")o.opens++; else if(r.event==="export")o.exports++;
+    if(!o.last)o.last=r.created_at; });
+  const rows=Object.entries(by).sort((a,b)=>new Date(b[1].last||0)-new Date(a[1].last||0));
+  host.innerHTML = rows.length
+    ? `<div class="ltbl-scroll"><table class="lead-table"><thead><tr><th>Person · last 7 days</th><th>Sign-ins</th><th>Page views</th><th>Records opened</th><th>Exports</th><th>Most used</th><th>Last seen</th></tr></thead><tbody>${rows.map(([uid,o])=>{ const top=Object.entries(o.areas).sort((a,b)=>b[1]-a[1])[0]; return `<tr><td>${esc(staffNameByProfile(uid)||"—")}</td><td>${o.logins}</td><td>${o.views}</td><td>${o.opens}</td><td${o.exports?' style="color:#B4453A;font-weight:600"':''}>${o.exports}</td><td>${top?esc(top[0]):"—"}</td><td class="ltd-sub">${esc(psWhen(o.last))}</td></tr>`;}).join("")}</tbody></table></div><div style="font-size:11.5px;color:var(--ink-soft);margin-top:6px">In-app use of Lintel OS only — not general web browsing. Export counts flag data leaving the system.</div>`
+    : `<div class="empty" style="padding:10px 0">No in-app activity logged in the last 7 days.</div>`;
 }
 // log to a lead's activity timeline (writers only); surface failures so nothing silently drops
 function logAct(leadId,type,text){
@@ -2284,6 +2303,10 @@ async function renderDashboard(){
       <div class="sec-label">Lead vault <span style="font-weight:400;color:var(--ink-soft);font-size:12px">— client numbers stay in the OS; every reveal, WhatsApp and call is logged (last 7 days)</span></div>
       <div id="dashVaultBody">${skel(1,60)}</div>
     </section>`:""}
+    ${isAdminLevel()?`<section class="pw-card" id="dashActivity" style="margin-bottom:14px">
+      <div class="sec-label">Team activity <span style="font-weight:400;color:var(--ink-soft);font-size:12px">— who signed in, and what they opened or exported in the OS (last 7 days)</span></div>
+      <div id="dashActivityBody">${skel(2,120)}</div>
+    </section>`:""}
     ${isAdminLevel()?`<section class="pw-card" id="dashRadar" style="margin-bottom:14px">
       <div class="sec-label">Production radar <span style="font-weight:400;color:var(--ink-soft);font-size:12px">— every active project's Scope Matrix: lines late, to order this week, no vendor</span></div>
       <div id="dashRadarBody">${skel(2,120)}</div>
@@ -2355,6 +2378,7 @@ async function renderDashboard(){
   if(isAdminLevel()){ radarCache=null; renderProductionRadar(); }
   if(canWrite()) renderProductionDesk();
   if(isAdminLevel()) renderLeadVaultCard();
+  if(isAdminLevel()) renderActivityCard();
   if(typeof chatRefreshInbox==="function") chatRefreshInbox();
   if(myRole==="admin") renderFounderIntel();
   dashAttnSync(); setTimeout(dashAttnSync,1200); setTimeout(dashAttnSync,3500);
@@ -2656,7 +2680,7 @@ async function collectionsAllModal(){
   const csvb=$("#collCsv"); if(csvb) csvb.onclick=()=>{
     const head=["Project","Client","Consultant","Status","Contract","Collected","Due","Last paid"];
     const lines=[head.join(",")].concat(rows.map(o=>[o.code||o.name,o.client_name||"",o.consultant||"",o.status||"",o.contract,o.collected,o.due,o.last_paid||""].map(x=>`"${String(x==null?"":x).replace(/"/g,'""')}"`).join(",")));
-    const blob=new Blob([lines.join("\n")],{type:"text/csv"}); const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download="collections.csv"; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+    const blob=new Blob([lines.join("\n")],{type:"text/csv"}); const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download="collections.csv"; a.click(); try{ audit("export","collections"); }catch(_){} setTimeout(()=>URL.revokeObjectURL(a.href),2000);
   };
 }
 /* PROD-01: Production Desk — modular sign-off → factory → materials → stages → dispatch.
@@ -5073,6 +5097,7 @@ async function convertLead(l){
 /* ===================== BOQ ===================== */
 let activeBoq=null, rateLib=[];
 async function renderBOQ(){
+  try{ audit("record_open","boq"); }catch(_){}
   const m=$("#main");
   m.innerHTML=`<div class="view-head"><div><h2 class="display">Bill of Quantities</h2>
     <div class="sub">Versioned quantity sheets linked to leads & projects</div></div>
@@ -5580,6 +5605,7 @@ const projGroupSubs=g=>isDesignPartner()?PROJ_GROUPS[g].filter(s=>PARTNER_PROJ_T
 const projTabsFor=(p)=>PROJ_TABS.filter(t=>PROJ_GROUPS[t[0]]?projGroupSubs(t[0]).length:(!isDesignPartner()||PARTNER_PROJ_TABS.includes(t[0])||(t[0]==="boq"&&canBoqProject(p))));
 
 async function renderProjectWorkspace(pid){
+  try{ audit("record_open","project",null,pid); }catch(_){}
   await ensureStaff();
   // legacy deep-links (payments/design/execution/...) land on their new group tab
   if(PROJ_SUB2GROUP[projectTab]){ projSubSel[PROJ_SUB2GROUP[projectTab]]=projectTab; projectTab=PROJ_SUB2GROUP[projectTab]; }
@@ -7554,7 +7580,7 @@ function cutExportCSV(p,outs,board){
   outs.forEach(o=>{ csv+=`"${o.g.label}",${o.boardsByArea},${cutNum(o.area)},${o.placed}/${o.pieces},${o.res.unplaceable.length}\n`; });
   outs.forEach(o=>{ if(o.res.unplaceable.length) csv+=`\n"${o.g.label}" run-size lines (need per-part sizes),"${o.res.unplaceable.map(x=>x.label+' '+cutNum(x.w)+'x'+cutNum(x.h)).join('; ')}"\n`; });
   const a=document.createElement('a'); a.href='data:text/csv;charset=utf-8,'+encodeURIComponent(csv);
-  a.download='Lintel_CutList_'+String(p.code||p.name||'Project').replace(/\s+/g,'_')+'.csv'; a.click();
+  a.download='Lintel_CutList_'+String(p.code||p.name||'Project').replace(/\s+/g,'_')+'.csv'; a.click(); try{ audit('export','cutlist',null,(p&&p.id)||null); }catch(_){}
   toast("Cut list exported");
 }
 
@@ -8705,7 +8731,7 @@ function scopeCsv(p,rows){
       .concat([scopeVendorLabel(r,L),SCOPE_MAT_BY[r.material_by]||r.material_by,SCOPE_MAT_ST[r.material_status]||r.material_status,r.material_note||'',r.required_on_site||'',r.lead_days,r.order_by||'',(SCOPE_ST[r.status]||{}).label||r.status,po||'',PROFILE_NAMES[r.owner_id]||'',r.note||'',(r._gaps||[]).map(k=>SCOPE_GAP[k][0]).join('; '),r.status_updated_at?String(r.status_updated_at).slice(0,10):'']);
     lines.push(row.map(c).join(',')); });
   const a=document.createElement('a'); a.href='data:text/csv;charset=utf-8,﻿'+encodeURIComponent(lines.join('\n'));
-  a.download='Lintel_ScopeMatrix_'+String(p.code||p.name||'Project').replace(/\s+/g,'_')+'.csv'; a.click();
+  a.download='Lintel_ScopeMatrix_'+String(p.code||p.name||'Project').replace(/\s+/g,'_')+'.csv'; a.click(); try{ audit('export','scope_matrix',null,(p&&p.id)||null); }catch(_){}
 }
 
 /* Vendor-facing purchase & production plan: grouped by vendor (or by package when no
@@ -9171,7 +9197,7 @@ function payablesModal(pay){
   const csv=$("#payCsv"); if(csv) csv.onclick=()=>{
     const head=["Vendor","Bill no","Bill date","Due","Project","PO","Kind","Total","TDS","Paid","Outstanding","Days overdue"];
     const rows=[head.join(",")].concat(bills.map(x=>[x.vendor,x.bill_no,x.bill_date,x.due_date||"",x.project_code||"",x.po_number,x.kind,x.total,x.tds,x.paid,x.outstanding,x.days_overdue].map(v=>`"${String(v==null?"":v).replace(/"/g,'""')}"`).join(",")));
-    const blob=new Blob([rows.join("\n")],{type:"text/csv"}); const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download="payables.csv"; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+    const blob=new Blob([rows.join("\n")],{type:"text/csv"}); const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download="payables.csv"; a.click(); try{ audit("export","payables"); }catch(_){} setTimeout(()=>URL.revokeObjectURL(a.href),2000);
   };
 }
 
@@ -13672,6 +13698,10 @@ function $$(s){ return Array.from(document.querySelectorAll(s)); }
    as an instruction ("do X to get Y"), not a changelog line. */
 const WN_KEY="lsa_seen_build";
 const WHATS_NEW=[
+  {build:"b135",date:"7 Dec 2026",title:"Admins: see team activity inside the OS",points:[
+    "The <b>Dashboard</b> has a new <b>Team activity</b> card (admins &amp; sales heads only). Per person, last 7 days: sign-ins, pages opened, records opened, exports run, the part of the OS they use most, and when they were last seen.",
+    "This is use of <b>Lintel OS itself</b> — not general web browsing. Every sign-in, page open, record open and CSV export is written to a tamper-proof trail only admins can read.",
+    "<b>Export</b> counts are highlighted, so you can see when data leaves the system."]},
   {build:"b134",date:"5 Dec 2026",title:"Two quote options for one client — laminate in one, acrylic in the other",points:[
     "Open the client's quote and press <b>＋ New option</b> (in the BOQ bar, or in the new <b>Quote options</b> strip on a lead). You no longer have to finalise &amp; lock the first quote before making a second one.",
     "Name both — e.g. <b>Option A — Laminate kitchen</b> and <b>Option B — Acrylic kitchen</b> — and start the new one from <b>a copy of this quote</b>. Every room and item comes across; change only the shutters / finish that differ. The first quote is not touched.",
@@ -16036,7 +16066,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b134 · 5 Dec 2026";
+const APP_BUILD = "b135 · 7 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
