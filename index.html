@@ -5247,6 +5247,11 @@ function boqRow(it){
     tr.querySelectorAll(".cellinput").forEach(inp=>{
       inp.onchange=async()=>{
         const f=inp.dataset.f; const val=(f==="qty"||f==="rate")?Number(inp.value||0):inp.value;
+        if(f==="rate"){   // RATE-11: never below the library rate (lump sums and custom lines are free)
+          const lx=rateLib.find(x=>x.category===it.category&&(x.item===it.item_name||x.item===it.description||(x.description&&x.description===it.description)));
+          const fl=(lx&&String(lx.uom||"").trim().toUpperCase()!=="LS")?(Number(lx.rate)||0):0;
+          if(fl>0&&val<fl){ inp.value=it.rate; return toast("This item can't go below the library rate "+fmt(fl)+". You can quote it higher.",6500); }
+        }
         const {error}=await sb.from("boq_items").update({[f]:val}).eq("id",it.id);
         if(error)return toast(error.message);
         it[f]=val; it.amount=Number(it.qty)*Number(it.rate);
@@ -11978,6 +11983,18 @@ function gLockBanner(){
    and add-on lines stay consistent; BOQs created on/after the date use the new rates. */
 let RATE_LIB_LOCKED=null;                // null = not checked yet this session
 function canEditRates(){ return canWrite() && !RATE_LIB_LOCKED; }
+/* RATE-11 (8 Dec 2026, Amit): a library item can be quoted ABOVE its library rate but never
+   typed below it. Lump-sum (LS) library lines are amounts, not rates, and custom items are not
+   in the library, so both stay free. Lines already below the library rate keep their stored
+   rate until someone edits them. This is a screen rule for everyone, admins included; boq_items
+   RLS does not enforce it, so the LQS review (rate_differs_from_library) stays the backstop. */
+function gRateFloor(r){
+  if(!r) return 0;
+  const lib=G.rates.find(x=>x.item===r.item&&x.cat===r.cat);
+  if(!lib || String(lib.unit||"").trim().toUpperCase()==="LS") return 0;
+  return Number(lib.rate)||0;
+}
+function gRateFloorMsg(r,fl){ return "“"+(r.item||"This item")+"” can't go below the library rate "+gFmt(fl)+". You can quote it higher; for a concession use the section discount."; }
 function gLegacyRates(ver){ const c=(ver||G.ver||{}).created_at; return !!c && G.rates.some(r=>r.effFrom && new Date(c) < new Date(r.effFrom+"T00:00:00+05:30")); }
 function gApplyRateEra(){ const legacy=gLegacyRates(); G.rateEra=legacy?"previous":"current"; G.rates.forEach(r=>{ r.rate=(legacy&&r.ratePrev!=null)?r.ratePrev:r.rateNew; }); }
 function gRender(p, body){
@@ -13733,6 +13750,11 @@ function $$(s){ return Array.from(document.querySelectorAll(s)); }
    as an instruction ("do X to get Y"), not a changelog line. */
 const WN_KEY="lsa_seen_build";
 const WHATS_NEW=[
+  {build:"b137",date:"8 Dec 2026",title:"Rates are locked — a library item can't be quoted below its library rate",points:[
+    "The <b>Rates</b> tab is now read-only for everyone. Rate revisions go through Amit.",
+    "In the estimator, the rate box on a library item still lets you quote <b>higher</b> than the library rate, but it will not accept a rate <b>below</b> it — the box snaps back and tells you the library rate.",
+    "<b>Lump-sum (LS) items</b> (e.g. accessories packages) and <b>custom items</b> are not affected — type the amount as before.",
+    "Lines that were already below the library rate keep their rate and show an amber rate box. They can stay as they are or be raised. For a client concession use the <b>section discount</b>."]},
   {build:"b136",date:"8 Dec 2026",title:"Upload the modular sign-off from the Production tab — client gets the terms by email",points:[
     "Open a project → <b>Site → Production</b>. The new <b>Modular sign-off</b> card lists every sign-off with its status (awaiting client / approved / changes requested).",
     "Designers upload the sign-off PDF there with a title and an optional note, and press <b>Upload &amp; email client</b>. The client gets one email with the document, the <b>standard terms &amp; conditions</b> and their portal link; the same terms show on the portal under the approval, and approving records acceptance.",
@@ -14495,13 +14517,14 @@ function gRowHtml(r,ro,showDisc){
   const catItems=G.rates.filter(x=>x.cat===r.cat);
   const itemOpts=catItems.map(x=>`<option value="${esc(x.item)}" ${x.item===r.item?"selected":""}>${esc(x.item)}</option>`).join("");
   const hasInLib=catItems.some(x=>x.item===r.item);
+  const rateFl=gRateFloor(r);
   const discCell=showDisc?`<td><input class="ii" style="width:52px" type="number" step="0.5" value="${Number(r.lineDisc)||0}" data-id="${r.id}" data-f="linedisc" title="Line discount %"></td>`:'';
   const cells=`<td><select class="ii" style="width:120px" data-id="${r.id}" data-f="stream">${STREAMS.map(s=>`<option value="${s[0]}"${s[0]===st?' selected':''}>${esc(s[1])}</option>`).join("")}</select></td>`+
     `<td><input class="ii" style="width:90px" value="${esc(r.room)}" data-id="${r.id}" data-f="room"></td>`+
     `<td><select class="ii" style="width:100px" data-id="${r.id}" data-f="cat">${[...new Set(G.rates.map(x=>x.cat))].map(c=>`<option ${c===r.cat?"selected":""}>${esc(c)}</option>`).join("")}<option value="${esc(r.cat)}" ${!G.rates.some(x=>x.cat===r.cat)?"selected":""}>${esc(r.cat)}</option></select></td>`+
     `<td><select class="ii gitem-sel" style="width:160px" data-id="${r.id}" data-f="item">${itemOpts}${!hasInLib?`<option value="${esc(r.item)}" selected>${esc(r.item)} (custom)</option>`:""}</select></td>`+
     `<td><input class="ii" style="width:42px" value="${esc(r.unit)}" data-id="${r.id}" data-f="unit"></td>`+
-    `<td><input class="ii" style="width:70px" type="number" value="${r.rate}" data-id="${r.id}" data-f="rate"></td>`+
+    `<td><input class="ii" style="width:70px${(rateFl>0&&Number(r.rate)<rateFl)?';border-color:#D4B06A;background:#FBF5E6':''}" type="number" value="${r.rate}" data-id="${r.id}" data-f="rate"${rateFl>0?` min="${rateFl}" title="${Number(r.rate)<rateFl?'Entered below the library rate '+gFmt(rateFl)+' before the rate lock — it can stay as it is, or be raised':'Library rate '+gFmt(rateFl)+' — can be raised, not lowered'}"`:''}></td>`+
     `<td><input class="ii" style="width:42px" type="number" value="${r.w||0}" data-id="${r.id}" data-f="w"></td>`+
     `<td><input class="ii" style="width:42px" type="number" value="${r.h||0}" data-id="${r.id}" data-f="h"></td>`+
     `<td><input class="ii" style="width:52px" type="number" value="${r.qty}" data-id="${r.id}" data-f="qty"></td>`+
@@ -14541,6 +14564,7 @@ function gBindTable(ro){
     inp.onchange=()=>{
       const r=G.rows.find(x=>x.id==inp.dataset.id), f=inp.dataset.f;
       if(!r) return;
+      if(f==='rate'){ const fl=gRateFloor(r); if(fl>0 && (parseFloat(inp.value)||0)<fl){ inp.value=r.rate; toast(gRateFloorMsg(r,fl),6500); return; } }
       if(['rate','w','h','qty'].includes(f)){ r[f]=parseFloat(inp.value)||0; if(f==='rate')r.originalRate=r.rate; if((f==='w'||f==='h')&&r.w&&r.h)r.qty=Math.round(r.w*r.h*10)/10; r.amount=r.rate*r.qty; gDrawTable(ro); gTotals(); }
       else if(f==='linedisc'){ if((parseFloat(inp.value)||0)>0 && gBoostBlocksDisc(rowStream(r))){ inp.value=0; r.lineDisc=0; toast("No price boost on this section — you can't discount the base price. Add a Price Boost first, or ask Amit.",7000); gDrawTable(ro); gTotals(); return; } let want=Math.max(0,Math.min(100,parseFloat(inp.value)||0)); if(gDiscRuleOn()&&want>gDiscAuthority()){ toast(`Discount authority: up to ${gDiscAuthority()}% for you`); want=gDiscAuthority(); } const cap=gLineDiscCap(r); r.lineDisc=Math.min(want,cap); if(want>cap) toast(`Line discount capped at ${cap}% — ${gTradeOf(r)==='civil_demolition'?'civil work takes at most 8%':(Number(r.cost)>0?'20% margin floor on this item':'no cost on file, max 10%')}`); gDrawTable(ro); gTotals(); }
       else if(f==='stream'){ r.stream=normStream(inp.value); G.dirty=true; gDrawTable(ro); gTotals(); }
@@ -14686,6 +14710,8 @@ function gAddCustom(){
   const room=$("#ci-room").value.trim(),cat=$("#ci-cat").value.trim()||'Custom',item=$("#ci-item").value.trim(),rate=parseFloat($("#ci-rate").value)||0,qty=parseFloat($("#ci-qty").value)||0,w=parseFloat($("#ci-w").value)||0,h=parseFloat($("#ci-h").value)||0;
   const stream=normStream(classifyStream(cat));   // section auto-derived from the category (fixable per-line)
   if(!room||!item||!qty) return toast("Fill Room, Item and Qty");
+  const ciFl=gRateFloor({cat,item});
+  if(ciFl>0 && rate<ciFl){ $("#ci-rate").value=ciFl; return toast(gRateFloorMsg({item},ciFl)+" The rate box now shows the library rate — press Add again.",7000); }
   G.rows.push({id:G.uid++,room,cat,item,unit:'LS',rate,originalRate:rate,w,h,qty,amount:rate*qty,remarks:'',custom:true,cost:0,stream,lineDisc:0});
   G.dirty=true; ["ci-room","ci-cat","ci-item","ci-rate","ci-w","ci-h","ci-qty"].forEach(i=>$("#"+i).value='');
   if(G.section!=='all') G.section=stream;
@@ -15194,7 +15220,7 @@ function gRates(p){
   const rowSpaceOpts=(cur)=>`<option value=""${!cur?' selected':''}>— untagged —</option>`+otherSpaces.map(s=>`<option value="${s[0]}"${cur===s[0]?' selected':''}>${esc(s[1])}</option>`).join("");
   const nCols=canEditRates()?9:8;
   b.innerHTML=`<div class="pw-card">
-    ${(RATE_LIB_LOCKED&&canWrite())?`<div style="margin-bottom:12px;padding:10px 14px;border:1px solid #D9A79B;background:#F6E7E3;border-radius:10px;font-size:12.5px">🔒 <b>Rate library locked.</b> Rates, costs and items can no longer be changed here — only Amit can revise the library. BOQs keep working as usual.</div>`:""}
+    ${(RATE_LIB_LOCKED&&canWrite())?`<div style="margin-bottom:12px;padding:10px 14px;border:1px solid #D9A79B;background:#F6E7E3;border-radius:10px;font-size:12.5px">🔒 <b>Rate library locked.</b> Rates, costs and items can't be changed here by anyone — ask Amit for a rate revision. On a quote, a library item can be priced higher than its library rate but not lower. BOQs keep working as usual.</div>`:""}
     <div class="mrcbar"><input id="rsearch" placeholder="Search items…" class="lf-in" style="max-width:240px">
       <select id="rfilter" class="lf-sel"><option value="">All categories</option>${cats.map(c=>`<option>${esc(c)}</option>`).join("")}</select>
       <select id="rspace" class="lf-sel"><option value="">All spaces</option>${otherSpaces.map(s=>`<option value="${s[0]}">${esc(s[1])}</option>`).join("")}<option value="__none">Untagged</option></select>
@@ -16107,7 +16133,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b136 · 8 Dec 2026";
+const APP_BUILD = "b137 · 8 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
