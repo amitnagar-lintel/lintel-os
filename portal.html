@@ -236,6 +236,7 @@
         +(pend.length?pend.map(function(a){ var f=a.file||{};
           return '<div class="ap"><b>'+esc(a.title)+'</b><div class="sub">'+(a.note?esc(a.note):'Please review and approve, or tell us what to change.')+'</div>'
             +(f.url?(f.is_image?'<img src="'+esc(f.url)+'" alt="">':'<a class="lbtn" href="'+esc(f.url)+'" target="_blank" rel="noopener">📄 Open '+esc(f.title||"file")+'</a>'):'')
+            +((a.terms&&a.terms.length)?'<details style="margin-top:8px"><summary style="cursor:pointer;font-size:13px;font-weight:600">Standard terms &amp; conditions ('+a.terms.length+')</summary><ol style="padding-left:18px;margin:6px 0 0;font-size:12.5px;line-height:1.5;color:#3A3A52">'+a.terms.map(function(t){return '<li style="margin:0 0 5px">'+esc(t)+'</li>';}).join('')+'</ol></details>':'')
             +'<textarea rows="2" placeholder="Comments (required if requesting changes)" data-apc="'+a.id+'" style="margin-top:8px"></textarea>'
             +'<div class="row"><button data-apd="'+a.id+'" data-dec="changes_requested">✏️ Request changes</button><button class="yes" data-apd="'+a.id+'" data-dec="approved">✅ Approve</button></div><div class="err" data-ape="'+a.id+'"></div></div>';
         }).join(""):'<div class="sub">Nothing waiting for you right now.</div>')
@@ -355,7 +356,7 @@
     wrap.querySelectorAll("[data-apd]").forEach(function(b){ b.onclick=function(){
       var id=b.dataset.apd, dec=b.dataset.dec, ta=wrap.querySelector('[data-apc="'+id+'"]'), e=wrap.querySelector('[data-ape="'+id+'"]'); var c=(ta.value||"").trim(); e.textContent="";
       if(dec==="changes_requested"&&!c) return e.textContent="Please tell us what you'd like changed.";
-      if(dec==="approved"&&!confirm("Approve “"+b.closest(".ap").querySelector("b").textContent+"”? Your team will proceed on this basis.")) return;
+      if(dec==="approved"&&!confirm("Approve “"+b.closest(".ap").querySelector("b").textContent+"”? Your team will proceed on this basis."+(b.closest(".ap").querySelector("details")?" Approving records your acceptance of the standard terms & conditions listed.":""))) return;
       b.disabled=true; post({action:"approval",approval_id:Number(id),decision:dec,comment:c}).then(function(j){ if(j.error){ e.textContent=j.error; b.disabled=false; return; } load(); }); }; });
     var hoGo=document.getElementById("hoGo"); if(hoGo) hoGo.onclick=function(){ var n=document.getElementById("hoName").value.trim(), e=document.getElementById("hoErr"); e.textContent=""; if(!n) return e.textContent="Please type your name to sign."; hoGo.disabled=true;
       post({action:"handover_sign",name:n}).then(function(j){ if(j.error){ e.textContent=j.error; hoGo.disabled=false; return; } load(); }); };

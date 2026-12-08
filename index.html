@@ -2711,7 +2711,7 @@ async function pwProduction(p,body){
   let cfg,desk,aps=[],vers=[];
   try{
     [cfg,desk]=await Promise.all([prodConfig(),prodFn("desk",{project_id:p.id})]);
-    const r=await Promise.all([ sb.from("design_approvals").select("id,title,status,decided_at,requested_at").eq("project_id",p.id).order("id",{ascending:false}), sb.from("v_scope_boq_versions").select("id,version,version_label,locked_at,total,is_default").eq("project_id",p.id).order("version",{ascending:false}) ]);
+    const r=await Promise.all([ sb.from("design_approvals").select("id,title,status,decided_at,requested_at,kind").eq("project_id",p.id).order("id",{ascending:false}), sb.from("v_scope_boq_versions").select("id,version,version_label,locked_at,total,is_default").eq("project_id",p.id).order("version",{ascending:false}) ]);
     aps=r[0].data||[]; vers=r[1].data||[];
   }catch(e){ body.innerHTML=`<div class="pw-card" style="font-size:13px;color:var(--clay)">Couldn't load production: ${esc(e.message||"")}</div>`; return; }
   const orders=desk.orders||[], approved=aps.filter(a=>a.status==="approved"), w=cfg.can_write, ap=cfg.is_approver;
@@ -2722,13 +2722,48 @@ async function pwProduction(p,body){
       <div style="flex:1"></div>
       ${w?`<button class="primary" id="prodNew" ${approved.length||ap?"":"disabled title='Production opens after the client approves the sign-off'"}>▶ Send to production</button>`:""}
     </div></div>`;
+  html+=prodSignoffCard(p,aps,cfg);
   if(!orders.length) html+=`<div class="pw-card">${emptyState("Nothing in production yet",w?"Once the client has approved the modular sign-off, press Send to production.":"")}</div>`;
   else html+=orders.map(o=>prodOrderShell(o)).join("");
   body.innerHTML=html;
   const nb=$("#prodNew"); if(nb) nb.onclick=()=>prodNewModal(p,approved,aps,vers);
+  const su=$("#so_up"); if(su) su.onclick=()=>prodSignoffUpload(p,body);
+  body.querySelectorAll("[data-so-resend]").forEach(b=>b.onclick=async()=>{ b.disabled=true; try{ const r=await prodFn("signoff_resend",{approval_id:Number(b.dataset.soResend)}); toast(r.emailed?"Sign-off email re-sent to the client":"No email went out"+(r.client_email?" (send failed)":" — no client email on file")); }catch(e){ toast(e.message||"Could not resend"); } b.disabled=false; });
   body.querySelectorAll("[data-prod-toggle]").forEach(b=>b.onclick=()=>{ const id=Number(b.dataset.prodToggle); if(prodOpenIds.has(id)) prodOpenIds.delete(id); else prodOpenIds.add(id); pwProduction(p,body); });
   for(const o of orders) if(prodOpenIds.has(o.id)) prodLoadDetail(p,o.id,body);
   prodFocus=null;
+}
+/* PROD-02: upload the modular sign-off from the Production tab → design_approvals (kind production_signoff)
+   + one email to the client with the document, the standard terms (app_flags.production.signoff_terms) and the portal link. */
+function prodSignoffCard(p,aps,cfg){
+  const w=!!cfg.can_write, terms=cfg.signoff_terms||[];
+  const chip=a=>a.status==="approved"?`<span class="lw-pill" style="background:#EEF6EF;color:#2E7D5B">✓ approved ${prodD(a.decided_at)}</span>`:a.status==="changes_requested"?`<span class="lw-pill" style="background:#FBEDED;color:#A33C3C">✏ changes requested</span>`:`<span class="lw-pill" style="background:#FFF6E2;color:#946F33">⏳ awaiting client</span>`;
+  return `<div class="pw-card" style="gap:10px">
+    <div class="sec-label">Modular sign-off</div>
+    ${aps.length?`<table><thead><tr><th>Sign-off</th><th>Status</th><th>Sent</th><th></th></tr></thead><tbody>${aps.map(a=>`<tr><td><b>${esc(a.title)}</b>${a.kind==="production_signoff"?' <span style="font-size:11px;color:var(--ink-soft)">· sent with terms</span>':''}</td><td>${chip(a)}</td><td>${prodD(a.requested_at)}</td><td>${w&&a.status==="pending"?`<button class="linkbtn" data-so-resend="${a.id}">resend email</button>`:""}</td></tr>`).join("")}</tbody></table>`:`<div style="font-size:13px;color:var(--ink-soft)">No sign-off shared with the client yet.</div>`}
+    ${w?`<div style="border-top:1px solid var(--line);padding-top:10px">
+      <div style="font-size:12.5px;color:var(--ink-soft);margin-bottom:8px">Upload the sign-off document here. The client gets one email with the document, the standard terms &amp; conditions and their portal link to approve${cfg.email===false?' <b style="color:var(--clay)">(email is not configured on the function)</b>':''}.</div>
+      <div class="upbar"><input type="file" id="so_file" accept=".pdf,.png,.jpg,.jpeg"><input id="so_title" placeholder="Title (e.g. Modular sign-off · Kitchen + wardrobes)"><button class="primary" id="so_up">Upload &amp; email client</button></div>
+      <textarea id="so_note" rows="2" placeholder="Note to the client (optional) — what to look at, what was agreed" style="width:100%;margin-top:8px;box-sizing:border-box"></textarea>
+      <details style="margin-top:8px"><summary style="cursor:pointer;font-size:12.5px;font-weight:700">Standard terms the client will receive (${terms.length})</summary><ol style="padding-left:18px;font-size:12.5px;line-height:1.5;color:var(--ink-soft);margin:6px 0 0">${terms.map(t=>`<li style="margin:0 0 4px">${esc(t)}</li>`).join("")}</ol>${cfg.is_approver?'<div style="font-size:11.5px;color:var(--ink-soft);margin-top:4px">Admins edit these in app_flags → production → signoff_terms.</div>':''}</details>
+      <div class="uphint" id="so_hint"></div>
+    </div>`:""}
+  </div>`;
+}
+async function prodSignoffUpload(p,body){
+  const file=(($("#so_file")||{}).files||[])[0]; if(!file) return toast("Choose the sign-off document first");
+  const btn=$("#so_up"), hint=$("#so_hint"); btn.disabled=true; hint.textContent="Uploading…";
+  try{
+    const ext=(file.name.split(".").pop()||"").toLowerCase();
+    const path=`${p.id}/design/${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-]/g,"_")}`;
+    const {error:upErr}=await sb.storage.from("project-files").upload(path,file); if(upErr) throw upErr;
+    const title=$("#so_title").value.trim()||file.name.replace(/\.[^.]+$/,"");
+    const {data:f,error}=await sb.from("project_files").insert({project_id:p.id,kind:"design",title,storage_path:path,file_type:ext,size_bytes:file.size,uploaded_by:me.id,client_visible:true}).select("id").single(); if(error) throw error;
+    hint.textContent="Emailing the client…";
+    const r=await prodFn("signoff_request",{project_id:p.id,file_id:f.id,title,note:$("#so_note").value.trim()});
+    toast(r.emailed?"Sign-off sent — the client has the document, the terms and their portal link":"Sign-off is on the portal, but no email went out"+(r.client_email?" (send failed)":" — no client email on file"));
+    pwProduction(p,body);
+  }catch(e){ hint.textContent=""; btn.disabled=false; toast(e.message||"Upload failed"); }
 }
 function prodOrderShell(o){
   const open=prodOpenIds.has(o.id), need=o.needs_lintel?PROD_NEED_LBL[o.needs_lintel]:null;
@@ -13698,6 +13733,12 @@ function $$(s){ return Array.from(document.querySelectorAll(s)); }
    as an instruction ("do X to get Y"), not a changelog line. */
 const WN_KEY="lsa_seen_build";
 const WHATS_NEW=[
+  {build:"b136",date:"8 Dec 2026",title:"Upload the modular sign-off from the Production tab — client gets the terms by email",points:[
+    "Open a project → <b>Site → Production</b>. The new <b>Modular sign-off</b> card lists every sign-off with its status (awaiting client / approved / changes requested).",
+    "Designers upload the sign-off PDF there with a title and an optional note, and press <b>Upload &amp; email client</b>. The client gets one email with the document, the <b>standard terms &amp; conditions</b> and their portal link; the same terms show on the portal under the approval, and approving records acceptance.",
+    "Pending sign-offs have a <b>resend email</b> link. Admins can edit the standard terms in app_flags → production → signoff_terms.",
+    "Studio → Design → <b>Ask client to approve</b> still works as before for drawings and other design files.",
+  ]},
   {build:"b135",date:"7 Dec 2026",title:"Admins: see team activity inside the OS",points:[
     "The <b>Dashboard</b> has a new <b>Team activity</b> card (admins &amp; sales heads only). Per person, last 7 days: sign-ins, pages opened, records opened, exports run, the part of the OS they use most, and when they were last seen.",
     "This is use of <b>Lintel OS itself</b> — not general web browsing. Every sign-in, page open, record open and CSV export is written to a tamper-proof trail only admins can read.",
@@ -16066,7 +16107,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b135 · 7 Dec 2026";
+const APP_BUILD = "b136 · 8 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
