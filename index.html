@@ -4904,7 +4904,7 @@ async function leadBoqGenerator(l, host){
   G.projectId=null; G.leadId=l.id; G.partnerBoq=false; G.projGuardOff=false;
   if(!G.rates.length){
     const {data}=await sb.from("rate_library").select("*").eq("is_active",true).order("category");
-    G.rates=(data||[]).map(r=>({cat:r.category,item:r.item,unit:r.uom,rate:Number(r.rate)||0,rateNew:Number(r.rate)||0,ratePrev:(r.rate_prev!=null?Number(r.rate_prev):null),effFrom:r.rate_effective_from||null,cost:Number(r.cost_rate)||0,id:r.id,stream:r.stream||null,space:(r.space==='wardrobe'?'bedroom':r.space)||null,trade:r.trade||null,descr:r.description||null}));
+    G.rates=(data||[]).map(gLibRow);
     if(RATE_LIB_LOCKED===null) sb.rpc("rate_library_locked").then(({data})=>{ RATE_LIB_LOCKED=!!data; });
   }
   const {data:versions}=await sb.from("boq_versions").select("*").eq("lead_id",l.id).order("version",{ascending:false}).order("id",{ascending:false});
@@ -11668,7 +11668,7 @@ async function pwBoq(p, body){
   // load rate library once
   if(!G.rates.length){
     const {data}=await sb.from("rate_library").select("*").eq("is_active",true).order("category");
-    G.rates=(data||[]).map(r=>({cat:r.category,item:r.item,unit:r.uom,rate:Number(r.rate)||0,rateNew:Number(r.rate)||0,ratePrev:(r.rate_prev!=null?Number(r.rate_prev):null),effFrom:r.rate_effective_from||null,cost:Number(r.cost_rate)||0,id:r.id,stream:r.stream||null,space:(r.space==='wardrobe'?'bedroom':r.space)||null,trade:r.trade||null,descr:r.description||null}));
+    G.rates=(data||[]).map(gLibRow);
     if(RATE_LIB_LOCKED===null) sb.rpc("rate_library_locked").then(({data})=>{ RATE_LIB_LOCKED=!!data; });
   }
   // find or offer to create a BOQ version for this project
@@ -11986,13 +11986,29 @@ function canEditRates(){ return canWrite() && !RATE_LIB_LOCKED; }
 /* RATE-11 (8 Dec 2026, Amit): a library item can be quoted ABOVE its library rate but never
    typed below it. Lump-sum (LS) library lines are amounts, not rates, and custom items are not
    in the library, so both stay free. Lines already below the library rate keep their stored
-   rate until someone edits them. This is a screen rule for everyone, admins included; boq_items
-   RLS does not enforce it, so the LQS review (rate_differs_from_library) stays the backstop. */
+   rate until someone edits them. This is the screen rule for everyone, admins included; since
+   RATE-12 Postgres enforces the same floor on boq_items (see gRateFloorRefused). */
 function gRateFloor(r){
   if(!r) return 0;
   const lib=G.rates.find(x=>x.item===r.item&&x.cat===r.cat);
   if(!lib || String(lib.unit||"").trim().toUpperCase()==="LS") return 0;
   return Number(lib.rate)||0;
+}
+function gLibRow(r){ return {cat:r.category,item:r.item,unit:r.uom,rate:Number(r.rate)||0,rateNew:Number(r.rate)||0,ratePrev:(r.rate_prev!=null?Number(r.rate_prev):null),effFrom:r.rate_effective_from||null,cost:Number(r.cost_rate)||0,id:r.id,stream:r.stream||null,space:(r.space==='wardrobe'?'bedroom':r.space)||null,trade:r.trade||null,descr:r.description||null}; }
+/* RATE-12 (8 Dec 2026): Postgres now enforces the same floor (trigger trg_boq_items_rate_floor,
+   error text starts RATE_FLOOR). The screen rule above normally stops it first; a save is only
+   refused there when the library changed after this screen loaded. Say why even on a silent
+   autosave (once per message) and reload the library so the rate boxes show the current floor. */
+async function gRateFloorRefused(msg,silent){
+  if(G._rfMsg===msg) return;
+  G._rfMsg=msg;
+  if(silent) toast(msg,9000);
+  try{
+    const {data,error}=await sb.from("rate_library").select("*").eq("is_active",true).order("category");
+    if(error||!data||!data.length) return;
+    G.rates=data.map(gLibRow); gApplyRateEra();
+    if($("#gsecs")) gDrawTable(!gCanEdit());
+  }catch(_){}
 }
 function gRateFloorMsg(r,fl){ return "“"+(r.item||"This item")+"” can't go below the library rate "+gFmt(fl)+". You can quote it higher; for a concession use the section discount."; }
 function gLegacyRates(ver){ const c=(ver||G.ver||{}).created_at; return !!c && G.rates.some(r=>r.effFrom && new Date(c) < new Date(r.effFrom+"T00:00:00+05:30")); }
@@ -13750,6 +13766,10 @@ function $$(s){ return Array.from(document.querySelectorAll(s)); }
    as an instruction ("do X to get Y"), not a changelog line. */
 const WN_KEY="lsa_seen_build";
 const WHATS_NEW=[
+  {build:"b138",date:"8 Dec 2026",title:"The library-rate floor is now checked on save as well",points:[
+    "A quote with a library item priced <b>below its library rate</b> is no longer saved — by anyone, from any screen. If a save is refused you get a message naming the item and its library rate: <b>raise the rate</b>, or use the <b>section discount</b> for a concession.",
+    "Quotes that already carried a lower rate before today keep saving exactly as before, and that client's other options can reuse the same rate.",
+    "Lump-sum (LS) and custom items are unaffected."]},
   {build:"b137",date:"8 Dec 2026",title:"Rates are locked — a library item can't be quoted below its library rate",points:[
     "The <b>Rates</b> tab is now read-only for everyone. Rate revisions go through Amit.",
     "In the estimator, the rate box on a library item still lets you quote <b>higher</b> than the library rate, but it will not accept a rate <b>below</b> it — the box snaps back and tells you the library rate.",
@@ -14524,7 +14544,7 @@ function gRowHtml(r,ro,showDisc){
     `<td><select class="ii" style="width:100px" data-id="${r.id}" data-f="cat">${[...new Set(G.rates.map(x=>x.cat))].map(c=>`<option ${c===r.cat?"selected":""}>${esc(c)}</option>`).join("")}<option value="${esc(r.cat)}" ${!G.rates.some(x=>x.cat===r.cat)?"selected":""}>${esc(r.cat)}</option></select></td>`+
     `<td><select class="ii gitem-sel" style="width:160px" data-id="${r.id}" data-f="item">${itemOpts}${!hasInLib?`<option value="${esc(r.item)}" selected>${esc(r.item)} (custom)</option>`:""}</select></td>`+
     `<td><input class="ii" style="width:42px" value="${esc(r.unit)}" data-id="${r.id}" data-f="unit"></td>`+
-    `<td><input class="ii" style="width:70px${(rateFl>0&&Number(r.rate)<rateFl)?';border-color:#D4B06A;background:#FBF5E6':''}" type="number" value="${r.rate}" data-id="${r.id}" data-f="rate"${rateFl>0?` min="${rateFl}" title="${Number(r.rate)<rateFl?'Entered below the library rate '+gFmt(rateFl)+' before the rate lock — it can stay as it is, or be raised':'Library rate '+gFmt(rateFl)+' — can be raised, not lowered'}"`:''}></td>`+
+    `<td><input class="ii" style="width:70px${(rateFl>0&&Number(r.rate)<rateFl)?';border-color:#D4B06A;background:#FBF5E6':''}" type="number" value="${r.rate}" data-id="${r.id}" data-f="rate"${rateFl>0?` min="${rateFl}" title="${Number(r.rate)<rateFl?'Below the library rate '+gFmt(rateFl)+' — a line quoted before the rate lock can stay as it is; otherwise raise it':'Library rate '+gFmt(rateFl)+' — can be raised, not lowered'}"`:''}></td>`+
     `<td><input class="ii" style="width:42px" type="number" value="${r.w||0}" data-id="${r.id}" data-f="w"></td>`+
     `<td><input class="ii" style="width:42px" type="number" value="${r.h||0}" data-id="${r.id}" data-f="h"></td>`+
     `<td><input class="ii" style="width:52px" type="number" value="${r.qty}" data-id="${r.id}" data-f="qty"></td>`+
@@ -15434,7 +15454,7 @@ async function gSave(p, silent){
         if(pErr) throw pErr;
       }
     }
-    G.dirty=false;
+    G.dirty=false; G._rfMsg=null;
     // update the autosave indicator
     const ind=$("#g-autosave"); if(ind){ ind.textContent="✓ Saved "+new Date().toLocaleTimeString("en-IN",{hour:"2-digit",minute:"2-digit"}); ind.style.color="var(--green)"; }
     if(!silent){
@@ -15452,11 +15472,13 @@ async function gSave(p, silent){
     const session=/SESSION_EXPIRED|NOT_WRITTEN|row-level security|JWT|401/i.test(em);
     if(session){ gSessionLost(); return false; }
     const frozen=/and frozen\./.test(em);   // LQS-04: submitted / approved elsewhere since this screen loaded
-    const msg=locked?"BOQ is locked — only Amit can edit it":(em||"error");
+    const rfloor=/RATE_FLOOR/.test(em);     // RATE-12: a library item priced below its library rate
+    const msg=locked?"BOQ is locked — only Amit can edit it":(rfloor?em.replace(/^[\s\S]*?RATE_FLOOR:\s*/,""):(em||"error"));
     if(locked||frozen) gStopAutosave();
+    if(rfloor) gRateFloorRefused(msg,silent);
     if(frozen){ gRefreshReview().then(()=>{ if(G.bodyEl&&document.body.contains(G.bodyEl)) gRender(p,G.bodyEl); }).catch(()=>{}); }
     const ind=$("#g-autosave"); if(ind){ ind.textContent="⚠ Not saved — "+msg; ind.style.color="#d9534f"; }
-    if(!silent) toast(locked?msg+". Use “New revision” to quote changes.":("Save failed: "+msg));
+    if(!silent) toast(locked?msg+". Use “New revision” to quote changes.":(rfloor?"Not saved — "+msg:"Save failed: "+msg), rfloor?9000:undefined);
     return false;
   }finally{ G._saving=false; }
 }
@@ -16133,7 +16155,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b137 · 8 Dec 2026";
+const APP_BUILD = "b138 · 8 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
