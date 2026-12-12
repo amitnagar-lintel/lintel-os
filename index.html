@@ -2728,13 +2728,27 @@ async function pwProduction(p,body){
   body.innerHTML=html;
   const nb=$("#prodNew"); if(nb) nb.onclick=()=>prodNewModal(p,approved,aps,vers);
   const su=$("#so_up"); if(su) su.onclick=()=>prodSignoffUpload(p,body);
-  body.querySelectorAll("[data-so-resend]").forEach(b=>b.onclick=async()=>{ b.disabled=true; try{ const r=await prodFn("signoff_resend",{approval_id:Number(b.dataset.soResend)}); toast(r.emailed?"Sign-off email re-sent to the client":"No email went out"+(r.client_email?" (send failed)":" — no client email on file")); }catch(e){ toast(e.message||"Could not resend"); } b.disabled=false; });
+  body.querySelectorAll("[data-so-resend]").forEach(b=>b.onclick=async()=>{ b.disabled=true; try{ toast(await approvalResend(Number(b.dataset.soResend))); }catch(e){ toast(e.message||"Could not resend"); } b.disabled=false; });
   body.querySelectorAll("[data-prod-toggle]").forEach(b=>b.onclick=()=>{ const id=Number(b.dataset.prodToggle); if(prodOpenIds.has(id)) prodOpenIds.delete(id); else prodOpenIds.add(id); pwProduction(p,body); });
   for(const o of orders) if(prodOpenIds.has(o.id)) prodLoadDetail(p,o.id,body);
   prodFocus=null;
 }
 /* PROD-02: upload the modular sign-off from the Production tab → design_approvals (kind production_signoff)
-   + one email to the client with the document, the standard terms (app_flags.production.signoff_terms) and the portal link. */
+   + one email to the client with the document, the standard terms (app_flags.production.signoff_terms) and the portal link.
+   SIGNOFF-CC-02 (b139): the row is inserted here and the email is sent by the portal-notify function (insert trigger),
+   which copies the project team and switches a never-enabled client portal on. */
+async function approvalResend(id){
+  const {data,error}=await sb.rpc("approval_resend",{p_approval_id:id});
+  if(error) throw new Error(error.message||"Could not resend");
+  if(!data||data.ok===false) throw new Error((data&&data.error)||"Could not resend");
+  return "Re-sending the email to the client — the project team is copied";
+}
+async function approvalClientEmail(p){
+  if(p.client_email) return p.client_email;
+  if(!p.lead_id) return "";
+  const {data}=await sb.from("leads").select("email").eq("id",p.lead_id).maybeSingle();
+  return (data&&data.email)||"";
+}
 function prodSignoffCard(p,aps,cfg){
   const w=!!cfg.can_write, terms=cfg.signoff_terms||[];
   const chip=a=>a.status==="approved"?`<span class="lw-pill" style="background:#EEF6EF;color:#2E7D5B">✓ approved ${prodD(a.decided_at)}</span>`:a.status==="changes_requested"?`<span class="lw-pill" style="background:#FBEDED;color:#A33C3C">✏ changes requested</span>`:`<span class="lw-pill" style="background:#FFF6E2;color:#946F33">⏳ awaiting client</span>`;
@@ -2742,7 +2756,7 @@ function prodSignoffCard(p,aps,cfg){
     <div class="sec-label">Modular sign-off</div>
     ${aps.length?`<table><thead><tr><th>Sign-off</th><th>Status</th><th>Sent</th><th></th></tr></thead><tbody>${aps.map(a=>`<tr><td><b>${esc(a.title)}</b>${a.kind==="production_signoff"?' <span style="font-size:11px;color:var(--ink-soft)">· sent with terms</span>':''}</td><td>${chip(a)}</td><td>${prodD(a.requested_at)}</td><td>${w&&a.status==="pending"?`<button class="linkbtn" data-so-resend="${a.id}">resend email</button>`:""}</td></tr>`).join("")}</tbody></table>`:`<div style="font-size:13px;color:var(--ink-soft)">No sign-off shared with the client yet.</div>`}
     ${w?`<div style="border-top:1px solid var(--line);padding-top:10px">
-      <div style="font-size:12.5px;color:var(--ink-soft);margin-bottom:8px">Upload the sign-off document here. The client gets one email with the document, the standard terms &amp; conditions and their portal link to approve${cfg.email===false?' <b style="color:var(--clay)">(email is not configured on the function)</b>':''}.</div>
+      <div style="font-size:12.5px;color:var(--ink-soft);margin-bottom:8px">Upload the sign-off document here. The client gets one email with the document, the standard terms &amp; conditions and their portal link to approve — the project team is copied${cfg.email===false?' <b style="color:var(--clay)">(email is not configured on the function)</b>':''}.</div>
       <div class="upbar"><input type="file" id="so_file" accept=".pdf,.png,.jpg,.jpeg"><input id="so_title" placeholder="Title (e.g. Modular sign-off · Kitchen + wardrobes)"><button class="primary" id="so_up">Upload &amp; email client</button></div>
       <textarea id="so_note" rows="2" placeholder="Note to the client (optional) — what to look at, what was agreed" style="width:100%;margin-top:8px;box-sizing:border-box"></textarea>
       <details style="margin-top:8px"><summary style="cursor:pointer;font-size:12.5px;font-weight:700">Standard terms the client will receive (${terms.length})</summary><ol style="padding-left:18px;font-size:12.5px;line-height:1.5;color:var(--ink-soft);margin:6px 0 0">${terms.map(t=>`<li style="margin:0 0 4px">${esc(t)}</li>`).join("")}</ol>${cfg.is_approver?'<div style="font-size:11.5px;color:var(--ink-soft);margin-top:4px">Admins edit these in app_flags → production → signoff_terms.</div>':''}</details>
@@ -2752,6 +2766,7 @@ function prodSignoffCard(p,aps,cfg){
 }
 async function prodSignoffUpload(p,body){
   const file=(($("#so_file")||{}).files||[])[0]; if(!file) return toast("Choose the sign-off document first");
+  if(p.portal_token&&!p.portal_enabled_at) return toast("The client portal is switched off for this project — switch it on (Overview → Client portal) first; the client approves there",8000);
   const btn=$("#so_up"), hint=$("#so_hint"); btn.disabled=true; hint.textContent="Uploading…";
   try{
     const ext=(file.name.split(".").pop()||"").toLowerCase();
@@ -2760,8 +2775,11 @@ async function prodSignoffUpload(p,body){
     const title=$("#so_title").value.trim()||file.name.replace(/\.[^.]+$/,"");
     const {data:f,error}=await sb.from("project_files").insert({project_id:p.id,kind:"design",title,storage_path:path,file_type:ext,size_bytes:file.size,uploaded_by:me.id,client_visible:true}).select("id").single(); if(error) throw error;
     hint.textContent="Emailing the client…";
-    const r=await prodFn("signoff_request",{project_id:p.id,file_id:f.id,title,note:$("#so_note").value.trim()});
-    toast(r.emailed?"Sign-off sent — the client has the document, the terms and their portal link":"Sign-off is on the portal, but no email went out"+(r.client_email?" (send failed)":" — no client email on file"));
+    const cfg=await prodConfig().catch(()=>null), note=$("#so_note").value.trim();
+    const {error:aErr}=await sb.from("design_approvals").insert({project_id:p.id,file_id:f.id,title:title.slice(0,140),note:note?note.slice(0,1000):null,requested_by:me.id,kind:"production_signoff",terms:(cfg&&cfg.signoff_terms&&cfg.signoff_terms.length)?cfg.signoff_terms:null});
+    if(aErr) throw aErr;
+    const cem=await approvalClientEmail(p).catch(()=>"x");
+    toast(cem?"Sign-off sent — the client gets the document, the terms and their portal link by email; the project team is copied":"Sign-off is on the portal, but there is no client email on file — add one in Client Details, then press resend email",8000);
     pwProduction(p,body);
   }catch(e){ hint.textContent=""; btn.disabled=false; toast(e.message||"Upload failed"); }
 }
@@ -10905,7 +10923,7 @@ function bindFileDownloads(){
     await sb.from("project_files").update({client_visible:true}).eq("id",b.dataset.ap);
     const {error}=await sb.from("design_approvals").insert({project_id:activeProject,file_id:Number(b.dataset.ap),title:b.dataset.title,note:(note||"").trim()||null,requested_by:me.id});
     if(error){ b.disabled=false; return toast("Could not request: "+error.message); }
-    toast("Approval requested — the client is being notified");
+    toast("Approval requested — the client gets an email and a WhatsApp with their portal link; the project team is copied",7000);
     const {data:p}=await sb.from("projects").select("*").eq("id",activeProject).single();
     if(p) drawProjectTab(p);
   });
@@ -13766,6 +13784,11 @@ function $$(s){ return Array.from(document.querySelectorAll(s)); }
    as an instruction ("do X to get Y"), not a changelog line. */
 const WN_KEY="lsa_seen_build";
 const WHATS_NEW=[
+  {build:"b139",date:"12 Dec 2026",title:"Sign-off and approval emails now copy the project team",points:[
+    "When you ask a client to approve something — <b>Studio → Design files → Ask client to approve</b>, or the <b>Modular sign-off</b> on Site → Production — the client's email now has the <b>project team in cc</b>: PM, designer, consultant, project members and whoever sent it.",
+    "If the client portal was <b>never switched on</b> for the project, it is switched on automatically when you ask for an approval. Before this the request was silently not sent. A portal that was deliberately switched off stays off, and a note on the project tells you the request did not go.",
+    "The approval email now carries a direct link to the document as well as the portal button. <b>Resend email</b> on a pending modular sign-off repeats the email (not the WhatsApp)."
+  ]},
   {build:"b138",date:"8 Dec 2026",title:"The library-rate floor is now checked on save as well",points:[
     "A quote with a library item priced <b>below its library rate</b> is no longer saved — by anyone, from any screen. If a save is refused you get a message naming the item and its library rate: <b>raise the rate</b>, or use the <b>section discount</b> for a concession.",
     "Quotes that already carried a lower rate before today keep saving exactly as before, and that client's other options can reuse the same rate.",
@@ -16155,7 +16178,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b138 · 8 Dec 2026";
+const APP_BUILD = "b139 · 12 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
