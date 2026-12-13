@@ -10896,10 +10896,7 @@ function execClientView(p,acts){
 }
 
 
-/* DRAW-01: 3D model → 2D DXF drawings live on their own page (three.js stays out of this file).
-   Same origin as the app, so it reuses the signed-in session, and it saves back into
-   project_files as kind "design" — i.e. the list below. Hosted URL when opened from a file:// copy. */
-const DRAWINGS_URL=(location.protocol==="http:"||location.protocol==="https:")?location.origin+"/drawings.html":"https://os.lintelspace.com/drawings.html";
+/* DRAW-02 (b141): the "3D → 2D drawing" option (DRAW-01, b87) was removed from the OS at Amit's request. */
 async function pwFiles(p,body,kind){
   const label=kind==="design"?"Design":"Document";
   const {data:files,error:fErr}=await sb.from("project_files").select("*").eq("project_id",p.id).eq("kind",kind).order("uploaded_at",{ascending:false}).order("id",{ascending:false});
@@ -10914,13 +10911,11 @@ async function pwFiles(p,body,kind){
       <input id="pf_title" placeholder="Title (optional)">
       <input id="pf_ver" placeholder="V1" style="width:70px">
       <button class="primary" id="pf_up">Upload</button>
-      ${kind==="design"?`<button id="pf_draw" title="Turn a 3ds Max / SketchUp export (OBJ, DAE, FBX, STL…) into a layered DXF — plan, elevations, top view — saved back into this list">3D → 2D drawing</button>`:""}
     </div><div class="uphint" id="pf_hint"></div>`:""}
     <div id="pf_list">${renderFileList(files||[],kind)}</div>
   </div>`;
   if(canWorkProject()){
     $("#pf_up").onclick=()=>uploadProjectFile(p,kind);
-    const dr=$("#pf_draw"); if(dr) dr.onclick=()=>window.open(DRAWINGS_URL+"?project="+p.id,"_blank");
     bindFileDownloads();
   } else bindFileDownloads();
 }
@@ -13809,6 +13804,9 @@ function $$(s){ return Array.from(document.querySelectorAll(s)); }
    as an instruction ("do X to get Y"), not a changelog line. */
 const WN_KEY="lsa_seen_build";
 const WHATS_NEW=[
+  {build:"b141",date:"13 Dec 2026",title:"3D → 2D drawing removed",points:[
+    "The <b>3D → 2D drawing</b> button is gone from <b>Studio → Design → Files</b>, and the converter page is no longer available. Drawings already saved into a project stay in its Design files.",
+  ]},
   {build:"b140",date:"13 Dec 2026",title:"The client-approved file is the production file",points:[
     "<b>No second upload for production.</b> The document the client approved on their portal is the one that goes to the factory. Site → Production no longer asks for a drawing — the approved document attaches itself to the production order.",
     "<b>Stamped approved copy.</b> Every page carries a footer: <b>Lintel Space Atelier · Approved by client</b>, the client's name, the approval date &amp; time and the project. Download it with <b>⬇ approved copy</b> — on Site → Production → Modular sign-off, and next to ✅ Approved in Studio → Design files. Nothing on the drawing is covered; the footer sits in a strip added below the page.",
@@ -16209,7 +16207,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b140 · 13 Dec 2026";
+const APP_BUILD = "b141 · 13 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
