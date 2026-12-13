@@ -2692,7 +2692,7 @@ const PROD_FLOW=["requested","released","cutlist","materials","production","disp
 const PROD_FLOW_LBL={requested:"Ready",released:"Cutlist",cutlist:"BOM review",materials:"Materials",production:"Production",dispatched:"Dispatched",delivered:"Delivered"};
 const PROD_NEED_LBL={release:"Pick the factory & release",review_bom:"Review the BOM",agree_date:"Factory proposed a date",confirm_delivery:"Confirm delivery at site"};
 const PROD_EV_LBL={requested:"Sent for production",released:"Released to factory",cutlist:"Cutlist uploaded",file:"File uploaded",bom_submitted:"BOM submitted",bom_approved:"BOM approved",bom_rejected:"BOM sent back",po_released:"Materials PO released",materials_received:"Materials received · production started",stage:"Stage",date_proposed:"Dispatch date proposed",date_agreed:"Dispatch date agreed",dispatched:"Dispatched to site",delivered:"Delivered",hold:"On hold",resumed:"Resumed",cancelled:"Cancelled",note:"Message",client_wa:"WhatsApp to client"};
-let prodCfg=null, prodOpenIds=new Set(), prodFocus=null;
+let prodCfg=null, prodOpenIds=new Set(), prodFocus=null, prodAps={pid:null,list:[]};
 const prodD=d=>{ if(!d) return "—"; const x=new Date(String(d).length<=10?d+"T00:00:00":d); return isNaN(+x)?String(d):x.toLocaleDateString("en-IN",{day:"numeric",month:"short",year:"numeric"}); };
 const prodT=d=>{ const x=new Date(d); return x.toLocaleDateString("en-IN",{day:"numeric",month:"short"})+" "+x.toLocaleTimeString("en-IN",{hour:"numeric",minute:"2-digit"}); };
 async function prodFn(action,body){
@@ -2701,6 +2701,25 @@ async function prodFn(action,body){
   if(!data||data.ok===false) throw new Error((data&&data.error)||"Request failed");
   return data;
 }
+/* APPROVED-01 (b140): the document the client approved IS the production file. The approved-copy function stamps
+   every page (client name · approval date & time · Lintel mark), keeps the copy in <project>/approved/ (service-role only)
+   and puts it on the production order. Locks are enforced in Postgres (design_approvals / project_files / storage / production_files). */
+async function approvedCopyFn(action,body){
+  const {data,error}=await sb.functions.invoke("approved-copy",{body:Object.assign({action},body||{})});
+  if(error){ let msg=error.message||"Request failed"; try{ const j=await error.context.json(); if(j&&j.error) msg=j.error; }catch(_){} throw new Error(msg); }
+  if(!data||data.ok===false) throw new Error((data&&data.error)||"Request failed");
+  return data;
+}
+async function approvedCopyOpen(id,btn){
+  const w=window.open("about:blank","_blank"); if(btn) btn.disabled=true;
+  try{
+    const r=await approvedCopyFn("url",{approval_id:id});
+    if(w) w.location.href=r.url; else window.open(r.url,"_blank");
+    if(r.note==="certificate") toast("This file type cannot be stamped page by page — you are seeing its approval certificate; the locked original is in Studio → Design",8000);
+  }catch(e){ if(w) w.close(); toast(e.message||"Could not open the approved copy"); }
+  if(btn) btn.disabled=false;
+}
+const prodIsApprovedCopy=f=>String((f&&f.storage_path)||"").split("/")[1]==="approved";
 async function prodConfig(force){ if(prodCfg&&!force) return prodCfg; prodCfg=await prodFn("config"); return prodCfg; }
 function prodChip(o){ const c=o.status==="production"?"#3E5F8A":o.status==="dispatched"||o.status==="delivered"?"#2E7D5B":o.status==="on_hold"||o.status==="cancelled"?"#B4453A":o.status==="requested"?"#946F33":"#5b5b7a"; return `<span class="lw-pill" style="color:#fff;background:${c}">${esc(o.status_label||o.status)}${o.stage_label?" · "+esc(o.stage_label):""}</span>`; }
 function prodDispatchLine(o){ if(o.dispatch_agreed_on) return `<b style="color:#2E7D5B">${prodD(o.dispatch_agreed_on)}</b> agreed${o.dispatch_agreed_by?" · "+esc(o.dispatch_agreed_by):""}`; if(o.factory_dispatch) return `factory proposes <b style="color:#B7791F">${prodD(o.factory_dispatch)}</b>${o.expected_dispatch?" (we asked "+prodD(o.expected_dispatch)+")":""}`; if(o.expected_dispatch) return `we expect <b>${prodD(o.expected_dispatch)}</b> · factory yet to agree`; return `<span style="color:var(--ink-soft)">not set</span>`; }
@@ -2711,14 +2730,14 @@ async function pwProduction(p,body){
   let cfg,desk,aps=[],vers=[];
   try{
     [cfg,desk]=await Promise.all([prodConfig(),prodFn("desk",{project_id:p.id})]);
-    const r=await Promise.all([ sb.from("design_approvals").select("id,title,status,decided_at,requested_at,kind").eq("project_id",p.id).order("id",{ascending:false}), sb.from("v_scope_boq_versions").select("id,version,version_label,locked_at,total,is_default").eq("project_id",p.id).order("version",{ascending:false}) ]);
-    aps=r[0].data||[]; vers=r[1].data||[];
+    const r=await Promise.all([ sb.from("design_approvals").select("id,title,status,decided_at,requested_at,kind,file_id,approved_copy_path").eq("project_id",p.id).order("id",{ascending:false}), sb.from("v_scope_boq_versions").select("id,version,version_label,locked_at,total,is_default").eq("project_id",p.id).order("version",{ascending:false}) ]);
+    aps=r[0].data||[]; vers=r[1].data||[]; prodAps={pid:p.id,list:aps};
   }catch(e){ body.innerHTML=`<div class="pw-card" style="font-size:13px;color:var(--clay)">Couldn't load production: ${esc(e.message||"")}</div>`; return; }
   const orders=desk.orders||[], approved=aps.filter(a=>a.status==="approved"), w=cfg.can_write, ap=cfg.is_approver;
   if(prodFocus&&orders.some(o=>o.id===prodFocus)) prodOpenIds.add(prodFocus); else if(orders.length===1) prodOpenIds.add(orders[0].id);
   let html=`<div class="pw-card" style="gap:10px">
     <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-      <div><div class="sec-label">Modular production</div><div style="font-size:12.5px;color:var(--ink-soft);line-height:1.5">Client sign-off → send to production → ${ap?"you":"Amit / Akshay"} release to a factory → cutlist & BOM → material POs → factory stages → dispatch. ${approved.length?`<b>${approved.length}</b> client-approved sign-off${approved.length>1?"s":""} on this project.`:`<b>No client-approved sign-off yet</b> — ask the client from <b>Studio → Design</b> first.`}</div></div>
+      <div><div class="sec-label">Modular production</div><div style="font-size:12.5px;color:var(--ink-soft);line-height:1.5">Client sign-off → send to production → ${ap?"you":"Amit / Akshay"} release to a factory → cutlist & BOM → material POs → factory stages → dispatch. ${approved.length?`<b>${approved.length}</b> client-approved sign-off${approved.length>1?"s":""} on this project — the approved document itself is what the factory gets.`:`<b>No client-approved sign-off yet</b> — ask the client from <b>Studio → Design</b> first.`}</div></div>
       <div style="flex:1"></div>
       ${w?`<button class="primary" id="prodNew" ${approved.length||ap?"":"disabled title='Production opens after the client approves the sign-off'"}>▶ Send to production</button>`:""}
     </div></div>`;
@@ -2729,6 +2748,7 @@ async function pwProduction(p,body){
   const nb=$("#prodNew"); if(nb) nb.onclick=()=>prodNewModal(p,approved,aps,vers);
   const su=$("#so_up"); if(su) su.onclick=()=>prodSignoffUpload(p,body);
   body.querySelectorAll("[data-so-resend]").forEach(b=>b.onclick=async()=>{ b.disabled=true; try{ toast(await approvalResend(Number(b.dataset.soResend))); }catch(e){ toast(e.message||"Could not resend"); } b.disabled=false; });
+  body.querySelectorAll("[data-ap-copy]").forEach(b=>b.onclick=()=>approvedCopyOpen(Number(b.dataset.apCopy),b));
   body.querySelectorAll("[data-prod-toggle]").forEach(b=>b.onclick=()=>{ const id=Number(b.dataset.prodToggle); if(prodOpenIds.has(id)) prodOpenIds.delete(id); else prodOpenIds.add(id); pwProduction(p,body); });
   for(const o of orders) if(prodOpenIds.has(o.id)) prodLoadDetail(p,o.id,body);
   prodFocus=null;
@@ -2750,17 +2770,18 @@ async function approvalClientEmail(p){
   return (data&&data.email)||"";
 }
 function prodSignoffCard(p,aps,cfg){
-  const w=!!cfg.can_write, terms=cfg.signoff_terms||[];
+  const w=!!cfg.can_write, terms=cfg.signoff_terms||[], hasOk=aps.some(a=>a.status==="approved"&&a.file_id);
   const chip=a=>a.status==="approved"?`<span class="lw-pill" style="background:#EEF6EF;color:#2E7D5B">✓ approved ${prodD(a.decided_at)}</span>`:a.status==="changes_requested"?`<span class="lw-pill" style="background:#FBEDED;color:#A33C3C">✏ changes requested</span>`:`<span class="lw-pill" style="background:#FFF6E2;color:#946F33">⏳ awaiting client</span>`;
   return `<div class="pw-card" style="gap:10px">
     <div class="sec-label">Modular sign-off</div>
-    ${aps.length?`<table><thead><tr><th>Sign-off</th><th>Status</th><th>Sent</th><th></th></tr></thead><tbody>${aps.map(a=>`<tr><td><b>${esc(a.title)}</b>${a.kind==="production_signoff"?' <span style="font-size:11px;color:var(--ink-soft)">· sent with terms</span>':''}</td><td>${chip(a)}</td><td>${prodD(a.requested_at)}</td><td>${w&&a.status==="pending"?`<button class="linkbtn" data-so-resend="${a.id}">resend email</button>`:""}</td></tr>`).join("")}</tbody></table>`:`<div style="font-size:13px;color:var(--ink-soft)">No sign-off shared with the client yet.</div>`}
-    ${w?`<div style="border-top:1px solid var(--line);padding-top:10px">
+    ${aps.length?`<table><thead><tr><th>Sign-off</th><th>Status</th><th>Sent</th><th></th></tr></thead><tbody>${aps.map(a=>`<tr><td><b>${esc(a.title)}</b>${a.kind==="production_signoff"?' <span style="font-size:11px;color:var(--ink-soft)">· sent with terms</span>':''}</td><td>${chip(a)}</td><td>${prodD(a.requested_at)}</td><td>${w&&a.status==="pending"?`<button class="linkbtn" data-so-resend="${a.id}">resend email</button>`:""}${a.status==="approved"&&a.file_id?`<button class="linkbtn" data-ap-copy="${a.id}" title="The document exactly as the client approved it — every page carries their name, the approval date & time and Lintel's mark">⬇ approved copy</button>`:""}</td></tr>`).join("")}</tbody></table>`:`<div style="font-size:13px;color:var(--ink-soft)">No sign-off shared with the client yet.</div>`}
+    ${hasOk?`<div style="background:#EEF6EF;border:1px solid #9CC7A6;border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.5;color:#245c43">🔒 <b>The client-approved document is the production file.</b> It is locked from the moment the client approves — nobody can replace, edit or delete it — and every page is stamped with the client's name, the approval date &amp; time and Lintel's mark. That stamped copy attaches itself to the production order and is what the factory sees. <b>Nothing to upload again.</b> A change to a drawing needs a fresh sign-off from the client.</div>`:""}
+    ${w?`<div style="border-top:1px solid var(--line);padding-top:10px">${hasOk?`<details><summary style="cursor:pointer;font-size:12.5px;font-weight:700">Send another document to the client for sign-off</summary><div style="margin-top:8px">`:""}
       <div style="font-size:12.5px;color:var(--ink-soft);margin-bottom:8px">Upload the sign-off document here. The client gets one email with the document, the standard terms &amp; conditions and their portal link to approve — the project team is copied${cfg.email===false?' <b style="color:var(--clay)">(email is not configured on the function)</b>':''}.</div>
       <div class="upbar"><input type="file" id="so_file" accept=".pdf,.png,.jpg,.jpeg"><input id="so_title" placeholder="Title (e.g. Modular sign-off · Kitchen + wardrobes)"><button class="primary" id="so_up">Upload &amp; email client</button></div>
       <textarea id="so_note" rows="2" placeholder="Note to the client (optional) — what to look at, what was agreed" style="width:100%;margin-top:8px;box-sizing:border-box"></textarea>
       <details style="margin-top:8px"><summary style="cursor:pointer;font-size:12.5px;font-weight:700">Standard terms the client will receive (${terms.length})</summary><ol style="padding-left:18px;font-size:12.5px;line-height:1.5;color:var(--ink-soft);margin:6px 0 0">${terms.map(t=>`<li style="margin:0 0 4px">${esc(t)}</li>`).join("")}</ol>${cfg.is_approver?'<div style="font-size:11.5px;color:var(--ink-soft);margin-top:4px">Admins edit these in app_flags → production → signoff_terms.</div>':''}</details>
-      <div class="uphint" id="so_hint"></div>
+      <div class="uphint" id="so_hint"></div>${hasOk?`</div></details>`:""}
     </div>`:""}
   </div>`;
 }
@@ -2802,6 +2823,7 @@ async function prodLoadDetail(p,oid,body){
 function prodDetailHtml(p,o,host,body){
   const cfg=prodCfg||{}, ap=!!cfg.is_approver, w=!!cfg.can_write, fi=PROD_FLOW.indexOf(o.status), active=!["delivered","cancelled"].includes(o.status);
   const openLines=(o.bom_lines||[]).filter(l=>!l.po_id);
+  const moreAp=(prodAps.pid===p.id?prodAps.list:[]).filter(a=>a.status==="approved"&&a.file_id&&!(a.approved_copy_path&&(o.files||[]).some(f=>f.storage_path===a.approved_copy_path)));
   const stageBar=o.status==="production"?`<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:6px">${(cfg.stages||[]).map((s,i)=>{const si=(cfg.stages||[]).indexOf(o.stage);return `<span class="lw-pill" style="${i<si?"background:#EEF6EF;color:#2E7D5B":i===si?"background:var(--navy,#0D0D27);color:var(--brass)":""}">${esc(cfg.stage_labels[s])}</span>`;}).join("")}</div>`:"";
   let h=`<div style="display:flex;gap:4px;flex-wrap:wrap">${PROD_FLOW.map((s,i)=>`<span style="flex:1;min-width:80px;text-align:center;font-size:10.5px;font-weight:700;padding:7px 4px;border-radius:8px;border:1px solid var(--line);${i<fi?"background:#EEF6EF;color:#2E7D5B;border-color:#9CC7A6":i===fi?"background:var(--navy,#0D0D27);color:var(--brass);border-color:var(--navy,#0D0D27)":"background:var(--paper-2);color:var(--ink-soft)"}">${PROD_FLOW_LBL[s]}</span>`).join("")}</div>${stageBar}`;
   if(o.status==="on_hold") h+=`<div style="background:#FBEDED;border:1px solid #E3B4B4;border-radius:10px;padding:10px 12px;font-size:13px;color:#A33C3C"><b>On hold</b>${o.hold_reason?" — "+esc(o.hold_reason):""}</div>`;
@@ -2842,8 +2864,9 @@ function prodDetailHtml(p,o,host,body){
   }
   if((o.pos||[]).length) h+=`<div><div class="sec-label">Material purchase orders</div>${o.pos.map(x=>`<div style="display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid var(--line-2);font-size:13px;flex-wrap:wrap"><span><b class="mono">${esc(x.po_number)}</b> · ${esc(x.vendor||"")} · ${esc(x.status)}${x.expected_delivery?" · expected "+prodD(x.expected_delivery):""}</span><span>${fmt(x.total)} incl. GST ${x.pdf?` · <a class="linkbtn" href="${esc(x.pdf)}" target="_blank" style="font-size:13px">PDF</a>`:""}${ap&&x.status==="approved"?` · <button class="linkbtn" style="font-size:13px" data-prod-send="${x.id}">Send to vendor</button>`:""}</span></div>`).join("")}</div>`;
   // files
-  h+=`<div><div class="sec-label">Files</div>${(o.files||[]).length?o.files.map(f=>`<div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--line-2);font-size:13px"><span>📄 <a href="${esc(f.url||"#")}" target="_blank" style="color:var(--ink);font-weight:600;text-decoration:none">${esc(f.title)}</a> <span style="color:var(--ink-soft);font-size:11.5px">${esc(f.kind)} · ${esc(f.uploaded_by_name||f.uploaded_by_kind)} · ${prodD(f.uploaded_at)}</span></span><span class="lw-pill" style="${f.review_status==="approved"?"color:#2E7D5B":f.review_status==="rejected"?"color:#B4453A":""}">${esc(f.review_status)}</span></div>`).join(""):`<div style="font-size:13px;color:var(--ink-soft)">No files yet — the factory uploads the cutlist and BOM on its desk.</div>`}
-    ${w&&active?`<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px"><select id="prodUpKind_${o.id}" style="width:auto"><option value="drawing">Drawing / sign-off PDF</option><option value="cutlist">Cutlist</option><option value="bom">BOM file</option><option value="other">Other</option></select><input type="file" id="prodUpFile_${o.id}" style="width:auto"><button class="ghost sm" data-prod-act="upload">Upload for the factory</button></div>`:""}</div>`;
+  h+=`<div><div class="sec-label">Files</div>${(o.files||[]).length?o.files.map(f=>`<div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--line-2);font-size:13px"><span>📄 <a href="${esc(f.url||"#")}" target="_blank" style="color:var(--ink);font-weight:600;text-decoration:none">${esc(f.title)}</a> ${prodIsApprovedCopy(f)?`<span class="lw-pill" style="background:#EEF6EF;color:#2E7D5B" title="The document exactly as the client approved it, stamped and locked">🔒 client-approved</span> `:""}<span style="color:var(--ink-soft);font-size:11.5px">${esc(f.kind)} · ${esc(f.uploaded_by_name||f.uploaded_by_kind)} · ${prodD(f.uploaded_at)}</span></span><span class="lw-pill" style="${f.review_status==="approved"?"color:#2E7D5B":f.review_status==="rejected"?"color:#B4453A":""}">${esc(f.review_status)}</span></div>`).join(""):`<div style="font-size:13px;color:var(--ink-soft)">No files yet — the client-approved document attaches itself here a few seconds after the order is created; the factory uploads the cutlist and BOM on its desk.</div>`}
+    ${w&&active&&moreAp.length?`<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px"><select id="prodApAdd_${o.id}" style="width:auto;max-width:100%">${moreAp.map(a=>`<option value="${a.id}">✅ ${esc(a.title)} · approved ${prodD(a.decided_at)}</option>`).join("")}</select><button class="ghost sm" data-prod-act="attach_ap">＋ Attach this client-approved document</button></div>`:""}
+    ${w&&active?`<details style="margin-top:8px"><summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:var(--ink-soft)">Add another file (cutlist, BOM, reference)</summary><div style="font-size:12px;color:var(--ink-soft);margin:6px 0;line-height:1.5">Drawings reach the factory only as the client-approved copy — to change a drawing, get a fresh sign-off from the client.${ap?" As an approver you can still add a drawing the client has not approved; it is recorded under your name.":""}</div><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><select id="prodUpKind_${o.id}" style="width:auto"><option value="cutlist">Cutlist</option><option value="bom">BOM file</option><option value="other">Other / reference</option>${ap?`<option value="drawing">Drawing — not client-approved (approver only)</option>`:""}</select><input type="file" id="prodUpFile_${o.id}" style="width:auto"><button class="ghost sm" data-prod-act="upload">Upload for the factory</button></div></details>`:""}</div>`;
   // message + admin
   if(w&&active) h+=`<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><input id="prodMsg_${o.id}" placeholder="Message the factory (logged on the order, sent by email/WhatsApp)" style="flex:1;min-width:220px"><button class="ghost sm" data-prod-act="note">Send</button>${o.status!=="on_hold"?`<button class="ghost sm" data-prod-act="hold">Hold</button>`:`<button class="ghost sm" data-prod-act="resume">Resume</button>`}${ap?`<button class="ghost sm" data-prod-act="cancel" style="color:#B4453A">Cancel order</button>`:""}</div>`;
   // timeline
@@ -2864,6 +2887,7 @@ function prodDetailHtml(p,o,host,body){
     else if(a==="delivered"){ const r=await run(b,"delivered",{note:q("prodDelNote").value},"Delivered — client notified"); if(r) pwProduction(p,body); }
     else if(a==="toggle_client_wa"){ await run(b,"toggle_client_wa",{on:b.dataset.on==="1"},"Client WhatsApp "+(b.dataset.on==="1"?"on":"off")); }
     else if(a==="upload"){ const f=q("prodUpFile").files[0]; if(!f) return toast("Choose a file"); if(f.size>12*1024*1024) return toast("File is over 12 MB"); b.disabled=true; const b64=await new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(String(r.result).split(",")[1]);r.onerror=rej;r.readAsDataURL(f);}); await run(b,"upload",{kind:q("prodUpKind").value,filename:f.name,mime:f.type,content_b64:b64},"Uploaded"); }
+    else if(a==="attach_ap"){ const id=Number(q("prodApAdd").value); if(!id) return; b.disabled=true; try{ const r=await approvedCopyFn("attach",{order_id:o.id,approval_ids:[id]}); const bad=(r.results||[]).find(x=>x.error); toast(bad?bad.error:(r.attached?"Client-approved document attached — the factory sees it on its desk":"That document is already on this order"),6000); pwProduction(p,body); }catch(e){ b.disabled=false; toast(e.message||"Could not attach"); } }
     else if(a==="note"){ const t=q("prodMsg").value.trim(); if(!t) return toast("Write the message"); await run(b,"note",{text:t,to_factory:true},"Sent to the factory"); }
     else if(a==="hold"){ const r=prompt("Put this order on hold — reason for the factory:",""); if(r===null) return; const x=await run(b,"hold",{reason:r},"On hold"); if(x) pwProduction(p,body); }
     else if(a==="resume"){ const x=await run(b,"resume",{},"Resumed"); if(x) pwProduction(p,body); }
@@ -2883,7 +2907,7 @@ function prodNewModal(p,approved,aps,vers){
     <div class="modal-b">
       <div style="font-size:13px;color:var(--ink-soft);margin-bottom:10px">Amit and Akshay are emailed the moment you press Send; they pick the factory and release it for the cutlist.</div>
       <div class="field"><label>What goes to production *</label><input id="pn_title" placeholder="e.g. Kitchen + master wardrobe + TV unit"></div>
-      <div class="field"><label>Client sign-off this is based on ${ap?"":"*"}</label><select id="pn_ap">${ap?`<option value="">— no sign-off record (approver override) —</option>`:""}${approved.map(a=>`<option value="${a.id}">✅ ${esc(a.title)} · approved ${prodD(a.decided_at)}</option>`).join("")}${ap?aps.filter(a=>a.status!=="approved").map(a=>`<option value="${a.id}">⏳ ${esc(a.title)} · ${esc(a.status)}</option>`).join(""):""}</select></div>
+      <div class="field"><label>Client sign-off this is based on ${ap?"":"*"}</label><select id="pn_ap">${ap?`<option value="">— no sign-off record (approver override) —</option>`:""}${approved.map(a=>`<option value="${a.id}">✅ ${esc(a.title)} · approved ${prodD(a.decided_at)}</option>`).join("")}${ap?aps.filter(a=>a.status!=="approved").map(a=>`<option value="${a.id}">⏳ ${esc(a.title)} · ${esc(a.status)}</option>`).join(""):""}</select><div style="font-size:11.5px;color:var(--ink-soft);margin-top:4px;line-height:1.45">🔒 No file to upload — the document the client approved goes to the factory as it is, stamped with their name and the approval date &amp; time. More approved documents can be attached on the order afterwards.</div></div>
       <div class="field"><label>Contract BOQ (optional)</label><select id="pn_boq"><option value="">—</option>${vers.map(v=>`<option value="${v.id}" ${v.is_default?"selected":""}>v${v.version}${v.version_label?" · "+esc(v.version_label):""}${v.locked_at?" · locked":""} · ${fmt(v.total)}</option>`).join("")}</select></div>
       <div class="field"><label>Scope / notes for the factory</label><textarea id="pn_note" rows="3" placeholder="Rooms, finishes, laminate codes, anything the cutlist must respect"></textarea></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap"><div class="field" style="flex:1"><label>Expected dispatch (optional)</label><input type="date" id="pn_date"></div><div class="field" style="flex:1;display:flex;align-items:flex-end"><label style="display:flex;gap:8px;align-items:center;font-size:13px;text-transform:none;letter-spacing:0"><input type="checkbox" id="pn_wa" checked style="width:auto"> WhatsApp the client at each stage</label></div></div>
@@ -2893,7 +2917,7 @@ function prodNewModal(p,approved,aps,vers){
     const title=$("#pn_title").value.trim(); if(!title) return toast("Give it a title");
     const apId=$("#pn_ap").value; if(!apId&&!ap) return toast("Pick the client-approved sign-off");
     const b=$("#pn_go"); b.disabled=true;
-    try{ await prodFn("request",{project_id:p.id,title,approval_id:apId?Number(apId):null,boq_version_id:$("#pn_boq").value?Number($("#pn_boq").value):null,scope_note:$("#pn_note").value,expected_dispatch:$("#pn_date").value||null,client_wa:$("#pn_wa").checked}); closeModal(); toast("Sent — Amit & Akshay have been emailed"); const body=$("#pwSubBody"); if(body) pwProduction(p,body); }
+    try{ await prodFn("request",{project_id:p.id,title,approval_id:apId?Number(apId):null,boq_version_id:$("#pn_boq").value?Number($("#pn_boq").value):null,scope_note:$("#pn_note").value,expected_dispatch:$("#pn_date").value||null,client_wa:$("#pn_wa").checked}); closeModal(); toast(apId?"Sent — Amit & Akshay have been emailed; the client-approved document is being attached":"Sent — Amit & Akshay have been emailed",6000); const body=$("#pwSubBody"); if(body) pwProduction(p,body); if(apId) setTimeout(()=>{ const b2=$("#pwSubBody"); if(b2&&activeProject===p.id&&b2.querySelector("#prodNew")) pwProduction(p,b2); },5000); }
     catch(e){ b.disabled=false; toast(e.message); }
   };
 }
@@ -10882,7 +10906,7 @@ async function pwFiles(p,body,kind){
   if(fErr){ body.innerHTML=`<div class="pw-card" style="font-size:13px;color:var(--clay)">Couldn't load files: ${esc(fErr.message)}</div>`; return; }
   if(kind==="design"&&files&&files.length){
     const {data:aps}=await sb.from("design_approvals").select("*").eq("project_id",p.id).order("id",{ascending:false});
-    files.forEach(f=>{ f._ap=(aps||[]).find(a=>Number(a.file_id)===Number(f.id))||null; });
+    files.forEach(f=>{ f._ap=(aps||[]).find(a=>Number(a.file_id)===Number(f.id))||null; f._apOk=(aps||[]).find(a=>Number(a.file_id)===Number(f.id)&&a.status==="approved")||null; });
   }
   body.innerHTML=`<div class="pw-card">
     ${canWorkProject()?`<div class="upbar">
@@ -10906,10 +10930,11 @@ function renderFileList(files,kind){
     ${files.map(f=>`<tr><td><b>${esc(f.title||f.storage_path.split("/").pop())}</b></td>
       <td class="mono">${esc(f.version||"—")}</td><td>${esc(f.file_type||"—")}</td>
       <td>${new Date(f.uploaded_at).toLocaleDateString("en-IN",{day:"2-digit",month:"short"})}</td>
-      <td><button class="linkbtn" data-dl="${f.storage_path}">Open</button>${canWrite()?` · <button class="linkbtn" data-cv="${f.id}" data-vis="${f.client_visible?1:0}" title="Show on the client's portal (Gallery / Documents)">${f.client_visible?"✓ client":"share"}</button>`:""}${(kind==="design"&&canWrite())?(f._ap?` · <span style="font-size:11px;font-weight:700;color:${f._ap.status==="approved"?"#2E7D5B":f._ap.status==="changes_requested"?"#B7791F":"#946F33"}" title="${esc(f._ap.client_comment||"")}">${f._ap.status==="approved"?"✅ Approved":f._ap.status==="changes_requested"?"✏️ Changes requested":"⏳ Awaiting client"}</span>`:` · <button class="linkbtn" data-ap="${f.id}" data-title="${esc(f.title||f.storage_path.split("/").pop())}" title="Send this to the client's portal for approval (notifies them on WhatsApp/email)">Ask client to approve</button>`):""}${(canWrite()||(isDesignPartner()&&f.uploaded_by===me.id))?` · <button class="linkbtn del" data-del="${f.id}" data-path="${f.storage_path}">Delete</button>`:""}</td></tr>`).join("")}
+      <td><button class="linkbtn" data-dl="${f.storage_path}">Open</button>${canWrite()?` · <button class="linkbtn" data-cv="${f.id}" data-vis="${f.client_visible?1:0}" title="Show on the client's portal (Gallery / Documents)">${f.client_visible?"✓ client":"share"}</button>`:""}${(kind==="design"&&canWrite())?(f._ap?` · <span style="font-size:11px;font-weight:700;color:${f._ap.status==="approved"?"#2E7D5B":f._ap.status==="changes_requested"?"#B7791F":"#946F33"}" title="${esc(f._ap.client_comment||"")}">${f._ap.status==="approved"?"✅ Approved":f._ap.status==="changes_requested"?"✏️ Changes requested":"⏳ Awaiting client"}</span>${f._apOk?` · <button class="linkbtn" data-ap-copy="${f._apOk.id}" title="The document exactly as the client approved it — every page carries their name, the approval date & time and Lintel's mark. This is the copy that goes to production.">⬇ approved copy</button>`:""}`:` · <button class="linkbtn" data-ap="${f.id}" data-title="${esc(f.title||f.storage_path.split("/").pop())}" title="Send this to the client's portal for approval (notifies them on WhatsApp/email)">Ask client to approve</button>`):""}${f._apOk?` · <span style="font-size:11px;color:var(--ink-soft)" title="Approved by the client — locked. It cannot be replaced or deleted; upload a new version and ask for a fresh approval to change it.">🔒 locked</span>`:(canWrite()||(isDesignPartner()&&f.uploaded_by===me.id))?` · <button class="linkbtn del" data-del="${f.id}" data-path="${f.storage_path}">Delete</button>`:""}</td></tr>`).join("")}
   </tbody></table>`;
 }
 function bindFileDownloads(){
+  document.querySelectorAll("[data-ap-copy]").forEach(b=>b.onclick=()=>approvedCopyOpen(Number(b.dataset.apCopy),b));
   document.querySelectorAll("[data-dl]").forEach(b=>b.onclick=async()=>{
     const {data,error}=await sb.storage.from("project-files").createSignedUrl(b.dataset.dl,3600);
     if(error) return toast(error.message);
@@ -13784,6 +13809,12 @@ function $$(s){ return Array.from(document.querySelectorAll(s)); }
    as an instruction ("do X to get Y"), not a changelog line. */
 const WN_KEY="lsa_seen_build";
 const WHATS_NEW=[
+  {build:"b140",date:"13 Dec 2026",title:"The client-approved file is the production file",points:[
+    "<b>No second upload for production.</b> The document the client approved on their portal is the one that goes to the factory. Site → Production no longer asks for a drawing — the approved document attaches itself to the production order.",
+    "<b>Stamped approved copy.</b> Every page carries a footer: <b>Lintel Space Atelier · Approved by client</b>, the client's name, the approval date &amp; time and the project. Download it with <b>⬇ approved copy</b> — on Site → Production → Modular sign-off, and next to ✅ Approved in Studio → Design files. Nothing on the drawing is covered; the footer sits in a strip added below the page.",
+    "<b>Locked once approved.</b> An approved file cannot be replaced, renamed or deleted, and only the client can approve — nobody can mark something approved from the OS. To change a drawing, upload the new version and ask the client to approve it again.",
+    "<b>Drawings reach the factory only as the approved copy.</b> On an order you can attach more client-approved documents (for example the final renders). Cutlist, BOM and reference files upload as before. Only Amit / Akshay can add a drawing the client has not approved, and it is recorded under their name.",
+  ]},
   {build:"b139",date:"12 Dec 2026",title:"Sign-off and approval emails now copy the project team",points:[
     "When you ask a client to approve something — <b>Studio → Design files → Ask client to approve</b>, or the <b>Modular sign-off</b> on Site → Production — the client's email now has the <b>project team in cc</b>: PM, designer, consultant, project members and whoever sent it.",
     "If the client portal was <b>never switched on</b> for the project, it is switched on automatically when you ask for an approval. Before this the request was silently not sent. A portal that was deliberately switched off stays off, and a note on the project tells you the request did not go.",
@@ -16178,7 +16209,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b139 · 12 Dec 2026";
+const APP_BUILD = "b140 · 13 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
