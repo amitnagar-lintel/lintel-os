@@ -3982,12 +3982,15 @@ function confirmDuplicateModal(dupe){
   });
 }
 
-/* ---- INTEL-01: mandatory lost-reason picker. Resolves {reason,detail,note} or null on cancel. ---- */
+/* ---- INTEL-01: mandatory lost-reason picker. Resolves {reason,detail,note,confirmed} or null on cancel.
+   LOSTCONF-01 (b142): warning + required "client confirmed the reason" tick (not for unresponsive).
+   On-screen rule only: it is the marker's own statement, logged in the activity note. ---- */
 function lostReasonModal(l){
   return new Promise(resolve=>{
     openModal(`
       <div class="modal-h">Mark lost · ${esc(l.name||"")}</div>
       <div class="modal-b">
+        <div class="banner" id="lr_warn" style="background:#FBF1ED;border-color:#B45844;color:#7A2E1F;margin-bottom:14px"><b>⚠ A lead cannot be marked lost until the client has confirmed the reason.</b><br>Do not close a lead on your own judgement. Speak to the client — call or WhatsApp — and hear the reason from them first. If they have not said it, keep following up instead. This is recorded on the lead under your name.</div>
         <div class="field"><label>Why did we lose this lead?</label>
           <select id="lr_reason" class="lf-sel" style="width:100%">
             <option value="">— pick a reason —</option>
@@ -3996,12 +3999,16 @@ function lostReasonModal(l){
         <div class="field" id="lr_detail_wrap" style="display:none"><label>Who did they go with?</label>
           <input id="lr_detail" placeholder="e.g. Livspace, HomeLane, local contractor's name"></div>
         <div class="field"><label>One sentence on what happened <span style="color:var(--bad,#B4453A)">*</span></label><input id="lr_note" placeholder="e.g. Got a quote 20% lower from a local carpenter and chose that"></div>
+        <label id="lr_conf_wrap" style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;font-size:13px;line-height:1.4;text-transform:none;letter-spacing:0;margin-top:4px"><input type="checkbox" id="lr_conf" style="width:auto;margin-top:2px;flex:none"> <span>The client has confirmed this reason to me directly (call or WhatsApp).</span></label>
+        <div class="s2l-hint" id="lr_conf_na" style="display:none">The client is not answering, so there is no one to confirm with — the 3 logged call attempts stand in for the confirmation.</div>
         <div class="s2l-hint">${(Number(l.rnr_count)||0)>=3?`${l.rnr_count} unanswered call attempts logged — "Went unresponsive" is allowed.`:`"Went unresponsive" needs 3 logged call attempts (${Number(l.rnr_count)||0} so far). Every other reason needs at least one logged call or WhatsApp.`}</div>
       </div>
       <div class="modal-f"><button class="ghost" id="lr_cancel">Cancel</button><button class="primary" id="lr_save">Mark lost</button></div>`);
     $("#lr_reason").onchange=()=>{
       const v=$("#lr_reason").value;
       $("#lr_detail_wrap").style.display=(v==="competitor"||v==="local_contractor")?"":"none";
+      $("#lr_conf_wrap").style.display=v==="unresponsive"?"none":"flex";
+      $("#lr_conf_na").style.display=v==="unresponsive"?"":"none";
     };
     $("#lr_cancel").onclick=()=>{ closeModal(); resolve(null); };
     $("#lr_save").onclick=()=>{
@@ -4010,17 +4017,20 @@ function lostReasonModal(l){
       if($("#lr_note").value.trim().length<8) return toast("Write one sentence on what happened — the team learns from it");
       if(reason==="unresponsive" && (Number(l.rnr_count)||0)<3) return toast(`"Went unresponsive" needs 3 logged call attempts (${Number(l.rnr_count)||0} so far) — log the calls first`);
       if(reason!=="unresponsive" && !l.first_touch_at) return toast("Log the call or WhatsApp that led here before marking the lead lost");
+      // LOSTCONF-01: the person marking it must state the client confirmed the reason.
+      const confirmed=reason!=="unresponsive" && $("#lr_conf").checked;
+      if(reason!=="unresponsive" && !confirmed) return toast("A lead cannot be marked lost until the client has confirmed the reason — tick the confirmation, or keep following up", 6000);
       // Read BEFORE closeModal() — it wipes #scrim, so reads after it throw and the
       // resolve never ran: "Mark lost" closed the modal but silently did nothing.
       const detail=$("#lr_detail").value.trim(), note=$("#lr_note").value.trim();
-      closeModal(); resolve({reason,detail,note});
+      closeModal(); resolve({reason,detail,note,confirmed});
     };
   });
 }
 /* Activity text for a lost reason, e.g. "Marked lost · Went with another firm · Livspace" */
 function lostReasonText(lr){
   const label=(LOST_REASONS.find(r=>r[0]===lr.reason)||["",lr.reason])[1];
-  return `Marked lost · ${label}${lr.detail?" · "+lr.detail:""}${lr.note?" · "+lr.note:""}`;
+  return `Marked lost · ${label}${lr.detail?" · "+lr.detail:""}${lr.note?" · "+lr.note:""}${lr.confirmed?" · reason confirmed by the client":""}`;
 }
 /* ---- INTEL-01: soft gate — warn before moving an unqualified lead to proposal/negotiation.
    Resolves true = move anyway, false = user chose to fill qualification (opens the lead form). ---- */
@@ -13804,6 +13814,11 @@ function $$(s){ return Array.from(document.querySelectorAll(s)); }
    as an instruction ("do X to get Y"), not a changelog line. */
 const WN_KEY="lsa_seen_build";
 const WHATS_NEW=[
+  {build:"b142",date:"22 Dec 2026",title:"Marking a lead lost needs the client's confirmation",points:[
+    "<b>A lead cannot be marked lost until the client has confirmed the reason.</b> The Mark lost box now opens with this warning for whoever is closing the lead.",
+    "You must tick <b>The client has confirmed this reason to me directly</b> before <b>Mark lost</b> will go through. It is saved on the lead under your name.",
+    "<b>Went unresponsive</b> is the one exception — it still needs 3 logged call attempts instead.",
+  ]},
   {build:"b141",date:"13 Dec 2026",title:"3D → 2D drawing removed",points:[
     "The <b>3D → 2D drawing</b> button is gone from <b>Studio → Design → Files</b>, and the converter page is no longer available. Drawings already saved into a project stay in its Design files.",
   ]},
@@ -16207,7 +16222,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b141 · 13 Dec 2026";
+const APP_BUILD = "b142 · 22 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
