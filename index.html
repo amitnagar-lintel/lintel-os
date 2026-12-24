@@ -6501,7 +6501,18 @@ async function pwOverview(p,body){
       // Payment gate: the Payment Collection stage can't be marked done until 90% is collected
       // (final 10% falls at Handover, which has its own 100% gate). Admins may override.
       const _m=(stones||[]).find(s=>String(s.id)===String(id))||{};
-      if(_m.stage==="Payment Collection" && status==="done" && !projGate(paidPct,90,"Payment Collection — collect before dispatch")){
+      // GATE-02 (b143): the same 50% / 100% checks as the Projects-list buttons, so the
+      // timeline can't be used to walk a project past them. A check applies only when this
+      // change would carry the project across the line (design → execution, or into Handover)
+      // — a project already past it is not re-checked. One prompt, for the highest need.
+      const _open=l=>{ const c=l.find(s=>s.status!=="done"); return c?c.stage:"Handover"; };
+      const _was=_open(stones||[]), _next=_open((stones||[]).map(s=>String(s.id)===String(id)?{...s,status}:s));
+      const _touch=status!=="todo";
+      let _need=0,_label="";
+      if(!EXEC_STAGES.includes(_was) && (EXEC_STAGES.includes(_next) || (_touch && EXEC_STAGES.includes(_m.stage)))){ _need=50; _label="Moving to Execution"; }
+      if(_m.stage==="Payment Collection" && status==="done"){ _need=90; _label="Payment Collection — collect before dispatch"; }
+      if(_was!=="Handover" && (_next==="Handover" || (_touch && _m.stage==="Handover"))){ _need=100; _label="Handover"; }
+      if(_need && !projGate(paidPct,_need,_label)){
         sel.value=_m.status||"todo"; return;
       }
       const patch={status,updated_at:new Date().toISOString()};
@@ -13814,6 +13825,11 @@ function $$(s){ return Array.from(document.querySelectorAll(s)); }
    as an instruction ("do X to get Y"), not a changelog line. */
 const WN_KEY="lsa_seen_build";
 const WHATS_NEW=[
+  {build:"b143",date:"24 Dec 2026",title:"Payment checks now also apply on the project timeline",points:[
+    "<b>The Project timeline on a project's Overview now checks payments</b>, the same way the <b>→ Execution</b> and <b>Mark handover</b> buttons on the Projects list do.",
+    "A project cannot move from design into <b>Production</b> until <b>50%</b> of the contract is collected, and cannot reach <b>Handover</b> until <b>100%</b> is collected. The 90% check on <b>Payment Collection</b> is unchanged.",
+    "If the stage will not change, the message tells you how much has been received. Record the client's payment in <b>Finance → Payments</b> first, then set the stage.",
+  ]},
   {build:"b142",date:"22 Dec 2026",title:"Marking a lead lost needs the client's confirmation",points:[
     "<b>A lead cannot be marked lost until the client has confirmed the reason.</b> The Mark lost box now opens with this warning for whoever is closing the lead.",
     "You must tick <b>The client has confirmed this reason to me directly</b> before <b>Mark lost</b> will go through. It is saved on the lead under your name.",
@@ -16222,7 +16238,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b142 · 22 Dec 2026";
+const APP_BUILD = "b143 · 24 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
