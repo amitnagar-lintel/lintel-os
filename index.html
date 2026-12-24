@@ -7875,7 +7875,7 @@ async function pwProcurement(p,body){
     </div>
     ${(cover!=null&&cover<MARGIN_MIN_COVER)?`<div class="hint" style="margin:2px 0 10px;border-color:#D4B06A;background:#FBF5E6">⚠ <b>Margin not measurable yet.</b> Only ${cover}% of this BOQ's quoted value carries a cost rate${R.noCost?` — ${R.noCost} included line${R.noCost===1?'':'s'} are priced to the client with no cost against them`:''}, so budget, variance and margin are all understated and stay blank. Fix it once in <b>BOQ → Rate library</b> (the <b>Cost ₹</b> column, or <b>Paste cost rates</b>) and every future quote inherits the cost.</div>`:(R.noCost?`<div class="hint" style="margin:2px 0 10px">⚠ ${R.noCost} included BOQ line(s) have no cost rate — those budgets are understated. Fill them in the rate library.</div>`:'')}
     <div class="gbar"><div style="font-size:12px;color:var(--ink-soft)">Commit-before-spend: vendors are paid only against approved POs. Approval is admin-only.</div>
-      <div class="gact">${isAdminLevel()?`<button class="ghost" id="vpVendors">Vendors</button>`:''}</div></div>
+      <div class="gact"><button class="primary" id="vpShot" title="Upload a screenshot of the items, pick the vendor, release the PO">📷 PO from screenshot</button>${isAdminLevel()?`<button class="ghost" id="vpVendors">Vendors</button>`:''}</div></div>
     ${DIVISIONS.map(dv=>{
       const rows=list.filter(o=>o.division===dv.key);
       const d=R.D[dv.key];
@@ -7896,6 +7896,7 @@ async function pwProcurement(p,body){
       </div>`;
     }).join('')}`;
   if($("#vpVendors")) $("#vpVendors").onclick=()=>{ procVendors=true; vendorsView(p,body); };
+  if($("#vpShot")) $("#vpShot").onclick=()=>poShot(p,body);
   body.querySelectorAll("[data-vpo]").forEach(b=>b.onclick=()=>{ activeVPO=Number(b.dataset.vpo); vpoDetail(p,body,activeVPO); });
   body.querySelectorAll("[data-newpo]").forEach(b=>b.onclick=()=>newVendorPO(p,body,b.dataset.newpo,R.ver));
 }
@@ -8023,7 +8024,7 @@ async function vpoDetail(p,body,id){
   if(VPO_COMMITTED.includes(o.status)&&_pm&&_pm.phone) actions+=`<button class="ghost" id="vpoPingPM">Notify PM</button>`;
   body.innerHTML=`
     <div class="gbar"><button class="ghost" id="vpoBack">← Procurement</button>
-      <div class="gact">${actions}${canWrite()?`<button class="ghost" id="vpoStudio" title="Send this purchase order to the Canon printer in the studio">🖨 Print at studio</button>`:''}<button class="ghost" id="vpoPrint">Print / PDF</button></div></div>
+      <div class="gact">${actions}${o.quote_id?`<button class="ghost" id="vpoSrc" title="Open the screenshot this PO was raised from">📷 Source</button>`:''}${canWrite()?`<button class="ghost" id="vpoStudio" title="Send this purchase order to the Canon printer in the studio">🖨 Print at studio</button>`:''}<button class="ghost" id="vpoPrint">Print / PDF</button></div></div>
     <div class="pw-card">
       <div class="grid4">
         <div><div class="cpl">Status</div><div class="cpv">${vpoStatusPill(o.status)}</div></div>
@@ -8127,6 +8128,12 @@ async function vpoDetail(p,body,id){
       </div>
     </div>`;
   $("#vpoBack").onclick=()=>{ activeVPO=null; pwProcurement(p,body); };
+  if($("#vpoSrc")) $("#vpoSrc").onclick=async()=>{
+    const {data,error}=await sb.functions.invoke("po-reader",{body:{action:"quote_file",quote_id:o.quote_id}});
+    const em=await fnErr(error,data); const urls=(data&&data.urls)||[];
+    if(em||!urls.length) return toast(em==="no file"||!em?"No screenshot is stored for this PO":em);
+    urls.forEach(u=>window.open(u,"_blank","noopener"));
+  };
   $("#vpoPrint").onclick=()=>{ const s=document.getElementById("vpo-sheet"); s.classList.add("printing"); window.print(); setTimeout(()=>s.classList.remove("printing"),500); };
   if($("#vpoStudio")) $("#vpoStudio").onclick=()=>studioPrint({title:"PO "+(o.po_number||("#"+o.id))+" · "+(p.code||p.name||""), doc_kind:"vendor_po", project_id:p.id, blob:()=>sheetPdfBlob($("#vpo-sheet"))});
   const setStatus=async(patch,msg)=>{
@@ -8188,6 +8195,293 @@ async function sendVendorPO(p,body,o,v,total){
     }
     vpoDetail(p,body,o.id);
   }finally{ if(btn) btn.disabled=false; }
+}
+
+/* ===================== POSHOT-01 · PO FROM A SCREENSHOT =====================
+   Procurement → "PO from screenshot". Drop / paste screenshots of an item list (vendor quote,
+   WhatsApp material list, indent, cut list) → the po-reader edge function reads them into
+   lines (action read_items; rates stay 0 where the screenshot shows none) → pick the vendor from
+   the registry (vendors already used on this project listed first, details prefilled) → draft PO.
+   The PO is an ordinary vendor_pos row: same numbering, approval guard, PDF, email and WhatsApp
+   send as a BOQ-built PO — it just has no boq_version_id / boq_item_id. The screenshot stays
+   attached through vendor_pos.quote_id → vendor_quotes.media_path. No new tables. */
+function poShotScale(file){
+  return new Promise((res,rej)=>{
+    const rd=new FileReader(); rd.onerror=()=>rej(new Error("Could not read "+(file.name||"the file")));
+    rd.onload=()=>{
+      const url=String(rd.result);
+      if(file.type==="application/pdf") return res({b64:url.split(",")[1]||"",mime:"application/pdf",name:file.name||"list.pdf",thumb:null});
+      const img=new Image(); img.onerror=()=>rej(new Error((file.name||"That file")+" is not an image"));
+      img.onload=()=>{
+        const k=Math.min(1,2000/Math.max(img.width,img.height));
+        const c=document.createElement("canvas"); c.width=Math.max(1,Math.round(img.width*k)); c.height=Math.max(1,Math.round(img.height*k));
+        const g=c.getContext("2d"); g.fillStyle="#fff"; g.fillRect(0,0,c.width,c.height); g.drawImage(img,0,0,c.width,c.height);
+        const out=c.toDataURL("image/jpeg",0.9);
+        res({b64:out.split(",")[1]||"",mime:"image/jpeg",name:file.name||"screenshot.jpg",thumb:out});
+      };
+      img.src=url;
+    };
+    rd.readAsDataURL(file);
+  });
+}
+async function fnErr(error,data){
+  if(data&&data.error) return String(data.error);
+  if(!error) return "";
+  let m=error.message||"Request failed";
+  try{ const j=await error.context.json(); if(j&&j.error) m=String(j.error); }catch(_){}
+  return m;
+}
+
+async function poShot(p,body){
+  if(!canSeeOps(p)) return toast("Procurement is restricted on this project");
+  const [{data:vs},{data:used}]=await Promise.all([
+    sb.from("vendors").select("*").eq("is_active",true).order("name"),
+    sb.from("vendor_pos").select("vendor_id").eq("project_id",p.id)
+  ]);
+  let vends=vs||[];
+  const usedIds=new Set((used||[]).map(r=>Number(r.vendor_id)));
+  const S={files:[],items:[],quoteId:null,readVendor:null,done:false,busy:false};
+  const admin=isAdminLevel();
+  openModal(`
+    <div class="modal-h">PO from screenshot · ${esc(p.name||'')}</div>
+    <div class="modal-b" id="ps_root">
+      <div class="sec-label" style="border:none;padding-top:0">1 · Screenshots of the items</div>
+      <div id="ps_drop" tabindex="0" style="border:1.5px dashed var(--line,#D9D3C7);border-radius:12px;padding:16px;text-align:center;cursor:pointer;font-size:13px;color:var(--ink-soft)">
+        <b style="color:var(--ink)">Drop, paste (Ctrl/⌘+V) or tap to choose</b><br>Up to 6 screenshots or a PDF — a vendor quote, a WhatsApp list, an indent, a cut list.
+        <input id="ps_file" type="file" accept="image/*,application/pdf" multiple style="display:none">
+      </div>
+      <div id="ps_thumbs" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px"></div>
+      <div class="field" style="margin-top:8px"><label>Note for the reader (optional)</label><input id="ps_note" placeholder="e.g. only the hardware lines · rates are per box · ignore the first table"></div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button class="primary" id="ps_read">Read items</button>
+        <button class="linkbtn" id="ps_textT">or paste the list as text</button>
+        <span id="ps_stat" style="font-size:12px;color:var(--ink-soft)"></span>
+      </div>
+      <div class="field" id="ps_textW" style="display:none;margin-top:8px"><textarea id="ps_text" rows="4" placeholder="Paste the list here — one item per line"></textarea></div>
+
+      <div class="sec-label" style="border:none">2 · Vendor</div>
+      <div class="grid2">
+        <div class="field"><label>Vendor *</label><select id="ps_vendor"></select></div>
+        <div class="field"><label>Package *</label><select id="ps_pkg">${PACKAGES.map(k=>`<option value="${k.code}">${esc(k.label)}</option>`).join('')}</select></div>
+      </div>
+      <div id="ps_vcard" class="hint" style="margin-top:0"></div>
+      <div id="ps_vnew" style="display:none;border:1px solid var(--line,#D9D3C7);border-radius:12px;padding:12px;margin:8px 0">
+        <div class="grid2">
+          <div class="field"><label>Vendor name *</label><input id="pv_name"></div>
+          <div class="field"><label>Contact person</label><input id="pv_contact"></div>
+        </div>
+        <div class="grid2">
+          <div class="field"><label>Phone (WhatsApp)</label><input id="pv_phone"></div>
+          <div class="field"><label>Email</label><input id="pv_email" type="email"></div>
+        </div>
+        <div class="grid2">
+          <div class="field"><label>GSTIN</label><input id="pv_gst"></div>
+          <div class="field"><label>Address</label><input id="pv_addr"></div>
+        </div>
+        <div class="grid2">
+          <div class="field"><label>Advance %</label><input id="pv_adv" type="number" min="0" max="100" value="50"></div>
+          <div class="field"><label>Retention %</label><input id="pv_ret" type="number" min="0" max="100" value="5"></div>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end"><button class="ghost" id="pv_cancel">Cancel</button><button class="primary" id="pv_save">Save vendor</button></div>
+      </div>
+
+      <div class="sec-label" style="border:none">3 · Lines</div>
+      <div id="ps_banner"></div>
+      <div style="min-width:0"><div style="overflow-x:auto"><table id="ps_tbl"><thead><tr><th>Item</th><th>Room</th><th class="num">Qty</th><th>Unit</th><th class="num">Rate (ex GST)</th><th class="num">Amount</th><th></th></tr></thead><tbody></tbody></table></div></div>
+      <div><button class="linkbtn" id="ps_add">＋ Add a line</button></div>
+      <div class="grid2" style="margin-top:10px">
+        <div class="field"><label>GST %</label><input id="ps_gst" type="number" step="0.1" min="0" value="18"></div>
+        <div class="field"><label>Expected delivery</label><input id="ps_del" type="date"></div>
+      </div>
+      <div class="field"><label>Terms note (printed on PO)</label><input id="ps_terms" placeholder="e.g. Delivery to site, unloading included"></div>
+      <div id="ps_tot" style="text-align:right;font-size:13px;margin-top:4px"></div>
+    </div>
+    <div class="modal-f"><button class="ghost" id="ps_cancel">Cancel</button><button class="${isBoqAdmin()?'ghost':'primary'}" id="ps_draft">Create draft PO</button>${isBoqAdmin()?`<button class="primary" id="ps_release">Create &amp; release to vendor</button>`:''}</div>`);
+  const modal=document.querySelector("#scrim .modal"); if(modal) modal.style.width="min(880px,96vw)";
+  const root=$("#ps_root");
+
+  /* ---- vendors ---- */
+  const vOf=id=>vends.find(v=>Number(v.id)===Number(id));
+  function fillVendors(sel){
+    const a=vends.filter(v=>usedIds.has(Number(v.id))), b=vends.filter(v=>!usedIds.has(Number(v.id)));
+    const o=v=>`<option value="${v.id}" ${Number(sel)===Number(v.id)?'selected':''}>${esc(v.name)}</option>`;
+    $("#ps_vendor").innerHTML=`<option value="">— pick a vendor —</option>`
+      +(a.length?`<optgroup label="Used on this project">${a.map(o).join('')}</optgroup>`:'')
+      +(b.length?`<optgroup label="${a.length?'All other vendors':'Vendors'}">${b.map(o).join('')}</optgroup>`:'')
+      +(admin?`<option value="__new">＋ Add a new vendor…</option>`:'');
+    vendorCard();
+  }
+  function vendorCard(){
+    const v=vOf($("#ps_vendor").value); const el=$("#ps_vcard");
+    if(v){
+      const bits=[v.contact_name,v.phone,v.email,v.gst_number?('GSTIN '+v.gst_number):'',v.address].filter(Boolean).map(esc).join(' · ');
+      el.innerHTML=`<b>${esc(v.name)}</b>${bits?' — '+bits:''}<br>Terms on this PO: advance ${Number(v.advance_pct)||0}% · retention ${Number(v.retention_pct)||0}% · lead time ${Number(v.lead_time_days)||0} days${(!v.email&&!v.phone)?'<br>⚠ No email or phone on file — the PO cannot be sent until one is added under Vendors.':(!v.email?'<br>No email on file — the PO will go by WhatsApp only.':'')}`;
+    }else if(S.readVendor&&S.readVendor.name){
+      el.innerHTML=`The screenshot names <b>${esc(S.readVendor.name)}</b>, who is not in the vendor list. ${admin?`<button class="linkbtn" id="ps_vadd">Add as a vendor</button>`:'Ask an admin to add them under Vendors.'}`;
+      if($("#ps_vadd")) $("#ps_vadd").onclick=()=>openNewVendor(S.readVendor);
+    }else el.innerHTML=vends.length?`Pick the vendor — name, contact, GSTIN and payment terms fill in from the vendor list.`:`No vendors in the list yet. ${admin?'Choose “Add a new vendor…” above.':'Ask an admin to add them under Vendors.'}`;
+  }
+  function openNewVendor(pre){
+    pre=pre||{};
+    $("#ps_vnew").style.display="block";
+    $("#pv_name").value=pre.name||""; $("#pv_phone").value=pre.phone||""; $("#pv_email").value=pre.email||"";
+    $("#pv_gst").value=pre.gstin||""; $("#pv_addr").value=pre.address||""; $("#pv_contact").value="";
+    $("#pv_name").focus();
+  }
+  $("#ps_vendor").onchange=()=>{ if($("#ps_vendor").value==="__new"){ $("#ps_vendor").value=""; openNewVendor(S.readVendor); } vendorCard(); };
+  $("#pv_cancel").onclick=()=>{ $("#ps_vnew").style.display="none"; };
+  $("#pv_save").onclick=async()=>{
+    const name=$("#pv_name").value.trim(); if(!name) return toast("Vendor name is required");
+    const b=$("#pv_save"); b.disabled=true;
+    try{
+      const row={ name, divisions:[divOfPackage($("#ps_pkg").value)], contact_name:$("#pv_contact").value.trim()||null,
+        phone:$("#pv_phone").value.trim()||null, email:$("#pv_email").value.trim()||null,
+        gst_number:$("#pv_gst").value.trim().toUpperCase()||null, address:$("#pv_addr").value.trim()||null,
+        advance_pct:Number($("#pv_adv").value)||0, retention_pct:Number($("#pv_ret").value)||0, created_by:me.id };
+      const {data:nv,error}=await sb.from("vendors").insert(row).select().single();
+      if(error||!nv) return toast(error?error.message:"Could not add the vendor");
+      vends=[...vends,nv].sort((x,y)=>String(x.name).localeCompare(String(y.name)));
+      $("#ps_vnew").style.display="none"; fillVendors(nv.id); toast("Vendor added");
+    }finally{ b.disabled=false; }
+  };
+
+  /* ---- lines ---- */
+  const n2=v=>{ const n=Number(String(v==null?'':v).replace(/[₹,\s]/g,'')); return isFinite(n)?n:0; };
+  function syncLines(){
+    root.querySelectorAll("#ps_tbl tbody tr").forEach(tr=>{ const it=S.items[Number(tr.dataset.i)]; if(!it) return;
+      it.description=tr.querySelector(".psd").value; it.room=tr.querySelector(".psr").value;
+      it.qty=n2(tr.querySelector(".psq").value); it.uom=tr.querySelector(".psu").value; it.rate=n2(tr.querySelector(".psc").value); });
+  }
+  function totals(){
+    syncLines();
+    root.querySelectorAll("#ps_tbl tbody tr").forEach(tr=>{ const it=S.items[Number(tr.dataset.i)]; if(it) tr.querySelector(".psa").textContent=fmt(Math.round(it.qty*it.rate)); });
+    const sub=S.items.reduce((s,it)=>s+it.qty*it.rate,0), g=n2($("#ps_gst").value);
+    const noRate=S.items.filter(it=>String(it.description||'').trim()&&!it.rate).length;
+    $("#ps_tot").innerHTML=S.items.length?`Subtotal <b class="mono">${fmt(Math.round(sub))}</b> · GST ${g}% <span class="mono">${fmt(Math.round(sub*g/100))}</span> · Total <b class="mono">${fmt(Math.round(sub*(1+g/100)))}</b>${noRate?`<div style="color:#B4453A;font-size:12px">${noRate} line${noRate===1?' has':'s have'} no rate yet</div>`:''}`:'';
+  }
+  function drawLines(){
+    const tb=root.querySelector("#ps_tbl tbody");
+    tb.innerHTML=S.items.length?S.items.map((it,i)=>`<tr data-i="${i}">
+      <td><input class="psd" value="${esc(it.description||'')}" style="min-width:220px;width:100%" title="${esc(it.notes||'')}"></td>
+      <td><input class="psr" value="${esc(it.room||'')}" style="width:80px"></td>
+      <td class="num"><input class="psq mono" type="number" step="0.01" min="0" value="${Number(it.qty)||0}" style="width:70px;text-align:right"></td>
+      <td><input class="psu" value="${esc(it.uom||'')}" style="width:60px"></td>
+      <td class="num"><input class="psc mono" type="number" step="0.01" min="0" value="${Number(it.rate)||0}" style="width:95px;text-align:right${Number(it.rate)?'':';border-color:#B4453A'}"></td>
+      <td class="num mono psa"></td>
+      <td><button class="linkbtn del" data-x="${i}" title="Remove this line">✕</button></td></tr>`).join('')
+      :`<tr><td colspan="7" style="font-size:13px;color:var(--ink-soft);padding:14px 8px">No lines yet — read a screenshot above, or add lines by hand.</td></tr>`;
+    tb.querySelectorAll("input").forEach(inp=>inp.oninput=totals);
+    tb.querySelectorAll("[data-x]").forEach(b=>b.onclick=()=>{ syncLines(); S.items.splice(Number(b.dataset.x),1); drawLines(); });
+    totals();
+  }
+  $("#ps_add").onclick=()=>{ syncLines(); S.items.push({description:"",room:"",qty:1,uom:"nos",rate:0,notes:""}); drawLines(); const r=root.querySelectorAll(".psd"); if(r.length) r[r.length-1].focus(); };
+  $("#ps_gst").oninput=totals;
+
+  /* ---- screenshots ---- */
+  function drawThumbs(){
+    $("#ps_thumbs").innerHTML=S.files.map((f,i)=>`<div style="position:relative;width:74px;height:74px;border:1px solid var(--line,#D9D3C7);border-radius:8px;overflow:hidden;background:#fff;display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--ink-soft)">
+      ${f.thumb?`<img src="${f.thumb}" alt="" style="width:100%;height:100%;object-fit:cover">`:'PDF'}
+      <button data-rm="${i}" title="Remove" style="position:absolute;top:2px;right:2px;width:20px;height:20px;border-radius:50%;border:none;background:rgba(13,13,39,.75);color:#fff;font-size:11px;line-height:1;cursor:pointer">✕</button></div>`).join('');
+    $("#ps_thumbs").querySelectorAll("[data-rm]").forEach(b=>b.onclick=()=>{ S.files.splice(Number(b.dataset.rm),1); drawThumbs(); });
+    $("#ps_stat").textContent=S.files.length?`${S.files.length} file${S.files.length===1?'':'s'} ready`:'';
+  }
+  async function addFiles(list){
+    for(const f of [...list]){
+      if(S.files.length>=6){ toast("Six files at most — read these first"); break; }
+      if(!/^image\//.test(f.type)&&f.type!=="application/pdf"){ toast("Only screenshots (images) or a PDF"); continue; }
+      if(f.size>12*1024*1024){ toast((f.name||"File")+" is over 12 MB"); continue; }
+      try{ S.files.push(await poShotScale(f)); }catch(e){ toast(e.message); }
+    }
+    drawThumbs();
+  }
+  $("#ps_drop").onclick=e=>{ if(e.target.id!=="ps_file") $("#ps_file").click(); };
+  $("#ps_drop").onkeydown=e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); $("#ps_file").click(); } };
+  $("#ps_file").onchange=async()=>{ await addFiles($("#ps_file").files); $("#ps_file").value=""; };
+  $("#ps_drop").ondragover=e=>{ e.preventDefault(); $("#ps_drop").style.background="var(--paper-2,#F5EDD8)"; };
+  $("#ps_drop").ondragleave=()=>{ $("#ps_drop").style.background=""; };
+  $("#ps_drop").ondrop=async e=>{ e.preventDefault(); $("#ps_drop").style.background=""; await addFiles(e.dataTransfer.files); };
+  const onPaste=e=>{
+    if(!document.body.contains(root)){ document.removeEventListener("paste",onPaste); return; }
+    const fs=[...((e.clipboardData&&e.clipboardData.files)||[])].filter(f=>/^image\//.test(f.type));
+    if(fs.length){ e.preventDefault(); addFiles(fs); }
+  };
+  document.addEventListener("paste",onPaste);
+  $("#ps_textT").onclick=()=>{ const w=$("#ps_textW"); w.style.display=w.style.display==="none"?"block":"none"; if(w.style.display==="block") $("#ps_text").focus(); };
+
+  $("#ps_read").onclick=async()=>{
+    const text=$("#ps_text").value.trim();
+    if(!S.files.length&&!text) return toast("Add a screenshot or paste the list first");
+    syncLines();
+    if(S.items.some(it=>String(it.description||'').trim())&&!confirm("Replace the lines below with a fresh read?")) return;
+    const b=$("#ps_read"); b.disabled=true; b.textContent="Reading…"; $("#ps_stat").textContent="Reading the screenshot — about 20 seconds";
+    try{
+      const {data,error}=await sb.functions.invoke("po-reader",{body:{action:"read_items",project_id:p.id,
+        files:S.files.map(f=>({b64:f.b64,mime:f.mime,name:f.name})),text:text||null,note:$("#ps_note").value.trim()||null}});
+      const em=await fnErr(error,data);
+      if(em||!data||!data.parsed){ $("#ps_stat").textContent=""; return toast("Could not read it: "+(em||"no reply"),5000); }
+      const P=data.parsed;
+      if(S.quoteId&&S.quoteId!==data.quote_id) sb.functions.invoke("po-reader",{body:{action:"discard",quote_id:S.quoteId}}).catch(()=>{});
+      S.quoteId=data.quote_id||null; S.readVendor=P.vendor||null;
+      S.items=(P.items||[]).map(it=>({description:it.description||"",room:it.room||"",qty:Number(it.qty)||1,uom:it.uom||"",rate:Number(it.rate)||0,notes:it.notes||""}));
+      if(P.package_hint&&PKG_BY_CODE[P.package_hint]) $("#ps_pkg").value=P.package_hint;
+      if(Number(P.gst_pct)>0) $("#ps_gst").value=Number(P.gst_pct);
+      if(P.delivery_days&&!$("#ps_del").value){ const d=new Date(); d.setDate(d.getDate()+Number(P.delivery_days)); $("#ps_del").value=d.toISOString().slice(0,10); }
+      if(P.payment_terms&&!$("#ps_terms").value) $("#ps_terms").value=String(P.payment_terms).slice(0,200);
+      if(data.vendor_id&&vOf(data.vendor_id)) fillVendors(data.vendor_id); else vendorCard();
+      const conf=Math.round((Number(P.confidence)||0)*100), noRate=S.items.filter(it=>!it.rate).length;
+      $("#ps_banner").innerHTML=`<div class="hint" style="margin-top:0${conf<70?';border-color:#D4B06A;background:#FBF5E6':''}">Read <b>${S.items.length}</b> line${S.items.length===1?'':'s'} · reading confidence ${conf}%${noRate?` · <b>${noRate}</b> without a rate (boxed in red) — fill them in`:''}${P.prices_include_gst?' · prices in the screenshot included GST, the rates below are ex-GST':''}.${P.notes?'<br>'+esc(P.notes):''}<br>Check every line against the screenshot before you create the PO.</div>`;
+      $("#ps_stat").textContent=S.items.length?"":"Nothing to order was found in it";
+      drawLines();
+    }catch(e){ $("#ps_stat").textContent=""; toast("Could not read it: "+(e.message||e),5000); }
+    finally{ b.disabled=false; b.textContent="Read items"; }
+  };
+
+  /* ---- create ---- */
+  async function create(release){
+    if(S.busy) return; syncLines();
+    const lines=S.items.filter(it=>String(it.description||'').trim()&&it.qty>0);
+    const vend=vOf($("#ps_vendor").value);
+    if(!vend) return toast("Pick the vendor");
+    if(!lines.length) return toast("Add at least one line with a quantity");
+    const gst=n2($("#ps_gst").value), sub=lines.reduce((s,it)=>s+it.qty*it.rate,0), total=Math.round(sub*(1+gst/100));
+    const noRate=lines.filter(it=>!it.rate).length;
+    if(release){
+      if(!vend.email&&!vend.phone) return toast("This vendor has no email or phone on file — add one under Vendors, or create a draft");
+      if(noRate) return toast(`${noRate} line${noRate===1?' has':'s have'} no rate — fill them in, or create a draft`);
+      if(!confirm(`Release a PO for ${fmt(total)} (incl GST) to ${vend.name}?\n\nThis approves it, commits the cost on ${p.name}, and sends it to the vendor${vend.email?' by email':''}${vend.phone?(vend.email?' and':'')+' on WhatsApp':''}.`)) return;
+    }else if(noRate&&!confirm(`${noRate} line${noRate===1?' has':'s have'} no rate and will show ₹0 on the PO. Create the draft anyway? You can fill rates in on the PO before approval.`)) return;
+    S.busy=true; const btns=[$("#ps_draft"),$("#ps_release")].filter(Boolean); btns.forEach(x=>x.disabled=true);
+    try{
+      const pkg=$("#ps_pkg").value, div=divOfPackage(pkg);
+      const {data:num,error:nErr}=await sb.rpc("next_vendor_po_number",{p_division:div});
+      if(nErr||!num) return toast("Could not reserve a PO number"+(nErr?": "+nErr.message:""));
+      const {data:po,error}=await sb.from("vendor_pos").insert({
+        project_id:p.id, vendor_id:vend.id, po_number:num, division:div, package_code:pkg, status:'draft', gst_pct:gst,
+        advance_pct:Number(vend.advance_pct)||0, retention_pct:Number(vend.retention_pct)||0,
+        expected_delivery:$("#ps_del").value||null, terms:$("#ps_terms").value.trim()||null,
+        quote_id:S.quoteId||null, created_by:me.id
+      }).select().single();
+      if(error||!po) return toast(error?error.message:"Could not create the PO");
+      const {error:iErr}=await sb.from("vendor_po_items").insert(lines.map((it,k)=>({ po_id:po.id, description:String(it.description).trim(),
+        room:String(it.room||'').trim(), uom:String(it.uom||'').trim(), qty:it.qty, cost_rate:it.rate, sort_idx:k })));
+      if(iErr){ await sb.from("vendor_pos").delete().eq("id",po.id); return toast("Lines were not saved: "+iErr.message,5000); }
+      if(S.quoteId) sb.functions.invoke("po-reader",{body:{action:"link_po",quote_id:S.quoteId,po_id:po.id}}).catch(()=>{});
+      S.done=true; closeModal(); activeVPO=po.id;
+      if(!release){ toast(`${num} created as draft`); return vpoDetail(p,body,po.id); }
+      const {error:aErr}=await sb.from("vendor_pos").update({status:'approved'}).eq("id",po.id);
+      if(aErr){ toast(`${num} saved as draft — approval failed: ${aErr.message}`,5000); return vpoDetail(p,body,po.id); }
+      const {data:o2}=await sb.from("vendor_pos").select("*, vendors(*)").eq("id",po.id).single();
+      if(!o2){ toast(`${num} approved — open it to send`); return vpoDetail(p,body,po.id); }
+      await sendVendorPO(p,body,o2,o2.vendors||vend,vpoTotal(o2));
+    }finally{ S.busy=false; btns.forEach(x=>{ if(x) x.disabled=false; }); }
+  }
+  $("#ps_draft").onclick=()=>create(false);
+  if($("#ps_release")) $("#ps_release").onclick=()=>create(true);
+  $("#ps_cancel").onclick=()=>{
+    if(S.quoteId&&!S.done) sb.functions.invoke("po-reader",{body:{action:"discard",quote_id:S.quoteId}}).catch(()=>{});
+    closeModal();
+  };
+  fillVendors(null); drawLines();
 }
 
 /* ===================== PACKAGE SCHEDULER (trade-wise budget vs spend vs progress) =====================
@@ -13825,6 +14119,13 @@ function $$(s){ return Array.from(document.querySelectorAll(s)); }
    as an instruction ("do X to get Y"), not a changelog line. */
 const WN_KEY="lsa_seen_build";
 const WHATS_NEW=[
+  {build:"b144",date:"24 Dec 2026",title:"Raise a PO from a screenshot",points:[
+    "Open a project → <b>Finance → Procurement</b> and press <b>📷 PO from screenshot</b>. Drop, paste (Ctrl/⌘+V) or choose up to six screenshots — a vendor quote, a WhatsApp material list, an indent — and press <b>Read items</b>. The lines fill in for you.",
+    "Pick the <b>vendor</b> from the dropdown — vendors already used on this project are listed first, and the contact, GSTIN and payment terms fill in from the vendor list. If the screenshot names someone new, an admin can press <b>Add as a vendor</b> right there.",
+    "<b>Check every line against the screenshot</b>, fill in any rate boxed in red, then press <b>Create draft PO</b>. It goes through the usual approval before it is sent.",
+    "Admin: press <b>Create &amp; release to vendor</b> to approve and send the PO in one step — by email if the vendor has one, and a WhatsApp message opens for you to send.",
+    "On a PO raised this way, press <b>📷 Source</b> to open the screenshot it came from."
+  ]},
   {build:"b143",date:"24 Dec 2026",title:"Payment checks now also apply on the project timeline",points:[
     "<b>The Project timeline on a project's Overview now checks payments</b>, the same way the <b>→ Execution</b> and <b>Mark handover</b> buttons on the Projects list do.",
     "A project cannot move from design into <b>Production</b> until <b>50%</b> of the contract is collected, and cannot reach <b>Handover</b> until <b>100%</b> is collected. The 90% check on <b>Payment Collection</b> is unchanged.",
@@ -16238,7 +16539,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b143 · 24 Dec 2026";
+const APP_BUILD = "b144 · 24 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
