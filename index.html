@@ -546,7 +546,20 @@
   .wcell .wv{font-size:20px;font-weight:600}
   .wcell.wgood{border-left-color:var(--green)} .wcell.wgood .wv{color:var(--green)}
   .wcell.wdue{border-left-color:var(--clay)} .wcell.wdue .wv{color:var(--clay)}
-  #po-sheet{background:#fff;border:1px solid var(--line);border-radius:10px;max-width:840px;margin:0 auto;overflow:hidden;box-shadow:0 4px 30px rgba(0,0,0,.08)}
+  #po-sheet,#vpo-sheet{background:#fff;border:1px solid var(--line);border-radius:10px;max-width:840px;margin:0 auto;overflow:hidden;box-shadow:0 4px 30px rgba(0,0,0,.08)}
+  .po-doc table{border:none;border-radius:0} .po-doc th{background:#0D0D27;border-bottom:none;letter-spacing:.04em} .po-doc td{font-size:12px}
+  /* A4 print of one sheet: printSheet() copies it to #print-root, directly under <body>, so it flows over A4 pages */
+  #print-root{display:none}
+  @media print{
+    html:has(body.print-solo),body.print-solo{height:auto!important;overflow:visible!important;background:#fff!important}
+    body.print-solo>*:not(#print-root){display:none!important}
+    body.print-solo #print-root{display:block}
+    body.print-solo #print-root,body.print-solo #print-root *{visibility:visible!important}
+    #print-root>*{width:100%!important;max-width:none!important;margin:0!important;border:none!important;border-radius:0!important;box-shadow:none!important;overflow:visible!important}
+    #print-root thead{display:table-header-group} #print-root tfoot{display:table-row-group}
+    #print-root tr{break-inside:avoid;page-break-inside:avoid}
+    #print-root .noprint{display:none!important}
+  }
   @media print{ #po-sheet.printing,#po-sheet.printing *{visibility:visible} body:has(#po-sheet.printing) *{visibility:hidden} #po-sheet.printing{position:absolute;left:0;top:0;width:100%;box-shadow:none;border:none} }
 
   /* ---- Cutting Optimizer (Production) ---- */
@@ -8079,7 +8092,7 @@ async function vpoDetail(p,body,id){
         <div class="field"><label>&nbsp;</label><button class="primary" id="vpayAdd">Record payment</button></div>
       </div>`:`<div class="hint">Recording vendor payments is admin-only.</div>`}
     </div>
-    <div id="vpo-sheet">
+    <div id="vpo-sheet" class="po-doc">
       <div style="background:linear-gradient(135deg,#0D0D27,#1A1A40);padding:18px 28px;display:flex;align-items:center;gap:16px">
         <img src="${LSA_SEAL}" style="width:60px;height:60px;background:#fff;border-radius:50%;padding:3px">
         <div><div style="font-family:'Times New Roman',serif;font-size:17px;letter-spacing:3px;color:#fff;text-transform:uppercase">LINTEL SPACE ATELIER</div>
@@ -8134,7 +8147,7 @@ async function vpoDetail(p,body,id){
     if(em||!urls.length) return toast(em==="no file"||!em?"No screenshot is stored for this PO":em);
     urls.forEach(u=>window.open(u,"_blank","noopener"));
   };
-  $("#vpoPrint").onclick=()=>{ const s=document.getElementById("vpo-sheet"); s.classList.add("printing"); window.print(); setTimeout(()=>s.classList.remove("printing"),500); };
+  $("#vpoPrint").onclick=()=>printSheet(document.getElementById("vpo-sheet"));
   if($("#vpoStudio")) $("#vpoStudio").onclick=()=>studioPrint({title:"PO "+(o.po_number||("#"+o.id))+" · "+(p.code||p.name||""), doc_kind:"vendor_po", project_id:p.id, blob:()=>sheetPdfBlob($("#vpo-sheet"))});
   const setStatus=async(patch,msg)=>{
     const {error}=await sb.from("vendor_pos").update(patch).eq("id",o.id);
@@ -11714,6 +11727,20 @@ function vtReport(){
    print_job_set RPC; admin-level sees everyone's jobs. */
 const SP_BUCKET="print-jobs";
 /* Rasterise a rendered sheet (receipt / PO / cutting plan) to an A4 PDF blob. */
+/* Print one sheet on A4 portrait (page size and 8 mm margins come from the @page rule in the print CSS). */
+function printSheet(el){
+  if(!el) return toast("Nothing to print on this screen");
+  let root=document.getElementById("print-root");
+  if(!root){ root=document.createElement("div"); root.id="print-root"; document.body.appendChild(root); }
+  const clone=el.cloneNode(true); clone.removeAttribute("id"); clone.classList.remove("printing");
+  root.innerHTML=""; root.appendChild(clone);
+  document.body.classList.add("print-solo");
+  let done=false;
+  const end=()=>{ if(done) return; done=true; document.body.classList.remove("print-solo"); root.innerHTML=""; window.removeEventListener("afterprint",end); };
+  window.addEventListener("afterprint",end);
+  window.print();
+  setTimeout(end,60000);
+}
 async function sheetPdfBlob(el){
   if(!el) throw new Error("Nothing to print on this screen");
   await gLoadLib(GPDF_LIB);
@@ -14119,6 +14146,10 @@ function $$(s){ return Array.from(document.querySelectorAll(s)); }
    as an instruction ("do X to get Y"), not a changelog line. */
 const WN_KEY="lsa_seen_build";
 const WHATS_NEW=[
+  {build:"b145",date:"24 Dec 2026",title:"Vendor POs print on A4",points:[
+    "<b>Print / PDF</b> on a vendor purchase order now prints the PO on its own on <b>A4 portrait</b>. Long POs run onto further pages with the column headings repeated.",
+    "The PO table headings are now white on the dark band, so they can be read on screen and on paper."
+  ]},
   {build:"b144",date:"24 Dec 2026",title:"Raise a PO from a screenshot",points:[
     "Open a project → <b>Finance → Procurement</b> and press <b>📷 PO from screenshot</b>. Drop, paste (Ctrl/⌘+V) or choose up to six screenshots — a vendor quote, a WhatsApp material list, an indent — and press <b>Read items</b>. The lines fill in for you.",
     "Pick the <b>vendor</b> from the dropdown — vendors already used on this project are listed first, and the contact, GSTIN and payment terms fill in from the vendor list. If the screenshot names someone new, an admin can press <b>Add as a vendor</b> right there.",
@@ -16539,7 +16570,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b144 · 24 Dec 2026";
+const APP_BUILD = "b145 · 24 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
