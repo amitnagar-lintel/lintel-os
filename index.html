@@ -11225,15 +11225,66 @@ function execClientView(p,acts){
 
 
 /* DRAW-02 (b141): the "3D → 2D drawing" option (DRAW-01, b87) was removed from the OS at Amit's request. */
+/* SIGNOFF-PARTNER-01 (b146): design partners cannot see Site → Production (factory / vendor side), so on projects where
+   they are the ASSIGNED DESIGNER the modular sign-off is sent from here — Studio → Design → Files. Same document, same
+   standard terms, same client email (project team copied) as the staff card on the Production tab.
+   The database is the gate, not this screen: partners have no INSERT on design_approvals — partner_signoff_request()
+   checks designer_id, that the file is their own upload on this project, and takes the terms from app_flags itself.
+   They read approvals only on their own designer projects (p_da_partner_read). Approving stays with the client portal. */
+function partnerSignoffOn(p){ return isDesignPartner() && canBoqProject(p); }
+function partnerSignoffCard(p,aps,terms){
+  const hasOk=aps.some(a=>a.status==="approved"&&a.file_id);
+  const chip=a=>a.status==="approved"?`<span class="lw-pill" style="background:#EEF6EF;color:#2E7D5B">✓ approved ${prodD(a.decided_at)}</span>`:a.status==="changes_requested"?`<span class="lw-pill" style="background:#FBEDED;color:#A33C3C">✏ changes requested</span>`:`<span class="lw-pill" style="background:#FFF6E2;color:#946F33">⏳ awaiting client</span>`;
+  return `<div class="pw-card" style="gap:10px;margin-bottom:14px">
+    <div class="sec-label">Modular sign-off</div>
+    <div style="font-size:12.5px;color:var(--ink-soft);line-height:1.5">Upload the final sign-off document here and it goes <b>straight to the client</b>. They get one email with the document, Lintel's standard terms &amp; conditions and their portal link to approve — the Lintel project team is copied. Once the client approves, the Lintel team sends the job to production.</div>
+    ${aps.length?`<table><thead><tr><th>Sign-off</th><th>Status</th><th>Sent</th><th></th></tr></thead><tbody>${aps.map(a=>`<tr><td><b>${esc(a.title)}</b>${a.status==="changes_requested"&&a.client_comment?`<div style="font-size:12px;color:var(--ink-soft);margin-top:2px">Client: ${esc(a.client_comment)}</div>`:""}</td><td>${chip(a)}</td><td>${prodD(a.requested_at)}</td><td>${a.status==="pending"?`<button class="linkbtn" data-pso-resend="${a.id}">resend email</button>`:""}</td></tr>`).join("")}</tbody></table>`:`<div style="font-size:13px;color:var(--ink-soft)">No sign-off sent to the client yet.</div>`}
+    ${hasOk?`<div style="background:#EEF6EF;border:1px solid #9CC7A6;border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.5;color:#245c43">🔒 <b>The client-approved document is the production file.</b> It is locked from the moment the client approves — nobody can replace, edit or delete it. A change to a drawing needs a fresh sign-off from the client.</div>`:""}
+    <div style="border-top:1px solid var(--line);padding-top:10px">
+      <div class="upbar"><input type="file" id="pso_file" accept=".pdf,.png,.jpg,.jpeg"><input id="pso_title" placeholder="Title (e.g. Modular sign-off · Kitchen + wardrobes)"><button class="primary" id="pso_up">Upload &amp; send to client</button></div>
+      <textarea id="pso_note" rows="2" placeholder="Note to the client (optional) — what to look at, what was agreed" style="width:100%;margin-top:8px;box-sizing:border-box"></textarea>
+      ${terms.length?`<details style="margin-top:8px"><summary style="cursor:pointer;font-size:12.5px;font-weight:700">Standard terms the client will receive (${terms.length})</summary><ol style="padding-left:18px;font-size:12.5px;line-height:1.5;color:var(--ink-soft);margin:6px 0 0">${terms.map(t=>`<li style="margin:0 0 4px">${esc(t)}</li>`).join("")}</ol></details>`:""}
+      <div class="uphint" id="pso_hint"></div>
+    </div>
+  </div>`;
+}
+function partnerSignoffBind(p,body){
+  const up=$("#pso_up"); if(up) up.onclick=()=>partnerSignoffUpload(p,body);
+  body.querySelectorAll("[data-pso-resend]").forEach(b=>b.onclick=async()=>{ b.disabled=true; try{ toast(await approvalResend(Number(b.dataset.psoResend))); }catch(e){ toast(e.message||"Could not resend"); } b.disabled=false; });
+}
+async function partnerSignoffUpload(p,body){
+  const file=(($("#pso_file")||{}).files||[])[0]; if(!file) return toast("Choose the sign-off document first");
+  if(p.portal_token&&!p.portal_enabled_at) return toast("The client portal is switched off for this project — ask the Lintel team to switch it on first; the client approves there",8000);
+  const title=($("#pso_title").value.trim()||file.name.replace(/\.[^.]+$/,"")).slice(0,140), note=$("#pso_note").value.trim();
+  if(!confirm(`Send “${title}” to the client for sign-off?\n\nThe client is emailed this document with Lintel's standard terms and a link to approve it. The Lintel project team is copied. It cannot be recalled once sent.`)) return;
+  const btn=$("#pso_up"), hint=$("#pso_hint"); btn.disabled=true; hint.textContent="Uploading…";
+  try{
+    const ext=(file.name.split(".").pop()||"").toLowerCase();
+    const path=`${p.id}/design/${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-]/g,"_")}`;
+    const {error:upErr}=await sb.storage.from("project-files").upload(path,file); if(upErr) throw upErr;
+    // not client-visible yet: the request below shares it with the client only if the sign-off is accepted
+    const {data:f,error}=await sb.from("project_files").insert({project_id:p.id,kind:"design",title,storage_path:path,file_type:ext,size_bytes:file.size,uploaded_by:me.id}).select("id").single(); if(error) throw error;
+    hint.textContent="Sending to the client…";
+    const {data,error:rErr}=await sb.rpc("partner_signoff_request",{p_project_id:p.id,p_file_id:f.id,p_title:title,p_note:note||null});
+    if(rErr) throw rErr;
+    if(!data||data.ok===false) throw new Error(((data&&data.error)||"Could not send the sign-off")+" The document is saved under Files below.");
+    toast(data.has_client_email?"Sign-off sent — the client gets the document, the terms and their portal link by email; the Lintel project team is copied":"Sign-off is on the client's portal, but there is no client email on file — ask the Lintel team to add it, then press resend email",8000);
+    pwFiles(p,body,"design");
+  }catch(e){ hint.textContent=""; btn.disabled=false; toast(e.message||"Upload failed",8000); }
+}
+
 async function pwFiles(p,body,kind){
   const label=kind==="design"?"Design":"Document";
   const {data:files,error:fErr}=await sb.from("project_files").select("*").eq("project_id",p.id).eq("kind",kind).order("uploaded_at",{ascending:false}).order("id",{ascending:false});
   if(fErr){ body.innerHTML=`<div class="pw-card" style="font-size:13px;color:var(--clay)">Couldn't load files: ${esc(fErr.message)}</div>`; return; }
-  if(kind==="design"&&files&&files.length){
+  const pso=kind==="design"&&partnerSignoffOn(p); let psoAps=[],psoTerms=[];
+  if(kind==="design"&&((files&&files.length)||pso)){
     const {data:aps}=await sb.from("design_approvals").select("*").eq("project_id",p.id).order("id",{ascending:false});
-    files.forEach(f=>{ f._ap=(aps||[]).find(a=>Number(a.file_id)===Number(f.id))||null; f._apOk=(aps||[]).find(a=>Number(a.file_id)===Number(f.id)&&a.status==="approved")||null; });
+    (files||[]).forEach(f=>{ f._ap=(aps||[]).find(a=>Number(a.file_id)===Number(f.id))||null; f._apOk=(aps||[]).find(a=>Number(a.file_id)===Number(f.id)&&a.status==="approved")||null; });
+    psoAps=aps||[];
   }
-  body.innerHTML=`<div class="pw-card">
+  if(pso){ try{ const {data:t}=await sb.rpc("signoff_terms"); if(Array.isArray(t)) psoTerms=t; }catch(e){} }
+  body.innerHTML=`${pso?partnerSignoffCard(p,psoAps,psoTerms):""}<div class="pw-card">
     ${canWorkProject()?`<div class="upbar">
       <input type="file" id="pf_file" ${kind==="design"?'accept=".pdf,.dwg,.skp,.rvt,.png,.jpg,.jpeg,.obj,.fbx,.dae,.gltf,.glb,.stl,.ply"':''}>
       <input id="pf_title" placeholder="Title (optional)">
@@ -11246,6 +11297,7 @@ async function pwFiles(p,body,kind){
     $("#pf_up").onclick=()=>uploadProjectFile(p,kind);
     bindFileDownloads();
   } else bindFileDownloads();
+  if(pso) partnerSignoffBind(p,body);
 }
 function renderFileList(files,kind){
   if(!files.length) return emptyState(`No ${kind} files yet`,canWorkProject()?"Upload using the bar above.":"Nothing uploaded yet.");
@@ -14146,6 +14198,12 @@ function $$(s){ return Array.from(document.querySelectorAll(s)); }
    as an instruction ("do X to get Y"), not a changelog line. */
 const WN_KEY="lsa_seen_build";
 const WHATS_NEW=[
+  {build:"b146",date:"28 Dec 2026",title:"Design partners can send the modular sign-off to the client",points:[
+    "<b>Design partners:</b> open your project → <b>Studio → Design → Files</b>. On projects where you are the assigned designer, the new <b>Modular sign-off</b> card is at the top.",
+    "Choose the sign-off PDF, give it a title, add a note if you want and press <b>Upload &amp; send to client</b>. The client gets one email with the document, Lintel's standard terms and their portal link to approve — the Lintel project team is copied.",
+    "The card shows every sign-off as <b>awaiting client</b>, <b>approved</b> or <b>changes requested</b> (with the client's comment). A pending one has a <b>resend email</b> link. Once the client approves, the document is locked.",
+    "<b>Lintel team:</b> a partner's sign-off shows on <b>Site → Production</b> exactly like one you sent yourself. When the client approves it, press <b>▶ Send to production</b>."
+  ]},
   {build:"b145",date:"24 Dec 2026",title:"Vendor POs print on A4",points:[
     "<b>Print / PDF</b> on a vendor purchase order now prints the PO on its own on <b>A4 portrait</b>. Long POs run onto further pages with the column headings repeated.",
     "The PO table headings are now white on the dark band, so they can be read on screen and on paper."
@@ -16570,7 +16628,7 @@ async function assistClear(){
    Bump APP_BUILD on every deploy. Shown in the header so "is my browser on the
    current build?" is answerable without guesswork — a stale service worker once
    hid a whole feature and cost an afternoon of hunting. */
-const APP_BUILD = "b145 · 24 Dec 2026";
+const APP_BUILD = "b146 · 28 Dec 2026";
 (function(){
   const t=document.getElementById("buildTag");
   if(t) t.textContent=APP_BUILD;
